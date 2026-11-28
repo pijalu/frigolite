@@ -7,7 +7,8 @@ name: Auto-retry CI/CD
 # are re-executed; no gate, baseline, threshold or leaf check is relaxed.
 # The attempt cap makes a persistent real failure fail the workflow. Twelve
 # attempts (eleven retries) were chosen after five-attempt runs repeatedly
-# exhausted the cap on a single runner-killed shard.
+# exhausted the cap on a single runner-killed shard. A cooldown before the
+# rerun lets a burst of runner reclamation pass before jobs are scheduled again.
 
 on:
   workflow_run:
@@ -39,4 +40,5 @@ jobs:
           exit 0
         fi
         echo "Attempt $attempt failed; re-running only failed jobs."
+        sleep 180
         gh api --method POST "repos/$GH_REPO/actions/runs/$RUN_ID/rerun-failed-jobs"

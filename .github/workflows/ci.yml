@@ -14,7 +14,7 @@ on:
 jobs:
   native-race:
     name: Native Race Shards
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
     - name: Checkout code
@@ -34,10 +34,11 @@ jobs:
   # and strict checker stay unchanged.
   harness-race:
     name: Race JSON Harness (shard ${{ matrix.shard }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
     env:
@@ -89,10 +90,11 @@ jobs:
   # A 48-way split keeps each job short enough to outlive runner reclamation.
   coverage-shards:
     name: Coverage Shard ${{ matrix.shard }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
     env:
@@ -122,7 +124,7 @@ jobs:
 
   coverage-merge:
     name: Sharded Coverage Gate
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     needs: [coverage-shards]
     steps:
@@ -147,7 +149,7 @@ jobs:
 
   fast-gates-check:
     name: Fast Gates Succeeded For This Commit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
       actions: read
@@ -178,7 +180,7 @@ jobs:
 
   ci-gates:
     name: CI Gates Complete
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     needs: [native-race, harness-race, coverage-merge, build-cli, fast-gates-check]
     steps:
     - name: Record gate completion
