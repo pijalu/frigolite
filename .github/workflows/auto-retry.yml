@@ -5,7 +5,9 @@ name: Auto-retry CI/CD
 # same run is rejected by GitHub with "This workflow is already running", so
 # watch CI/CD completion from a separate workflow instead. Only failed jobs
 # are re-executed; no gate, baseline, threshold or leaf check is relaxed.
-# The attempt cap makes a persistent real failure fail the workflow.
+# The attempt cap makes a persistent real failure fail the workflow. Twelve
+# attempts (eleven retries) were chosen after five-attempt runs repeatedly
+# exhausted the cap on a single runner-killed shard.
 
 on:
   workflow_run:
@@ -25,14 +27,14 @@ jobs:
     permissions:
       actions: write
     steps:
-    - name: Rerun failed jobs (bounded to four retries)
+    - name: Rerun failed jobs (bounded to eleven retries)
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
         RUN_ID: ${{ github.event.workflow_run.id }}
       run: |
         attempt=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .run_attempt)
-        if [ "$attempt" -ge 5 ]; then
+        if [ "$attempt" -ge 12 ]; then
           echo "Attempt $attempt reached the retry cap; leaving the run failed."
           exit 0
         fi

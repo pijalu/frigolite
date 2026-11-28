@@ -494,7 +494,15 @@ attempt 5, but race shard 35 was SIGTERM'd again (job `140928968162`, exit
 143 at 09:07:12Z, ~2m37s into the harness step, no leaf). The four-retry cap
 was therefore exhausted and run `46118942970` ended `failure` at attempt 5.
 All 96 other shards/jobs passed on attempt 1; no leaf, timeout or baseline
-regression appeared in any attempt.
+regression appeared in any attempt. A fresh push run `46129056207` (commit
+`aa13f58fb`) reached 101 green jobs with zero failures by 09:53Z; coverage
+and race shard 35 plus race shard 38 were still running. Race shard 35 was
+killed again, so watcher run `46134038383` moved the run to attempt 2,
+re-running only Native Race Shards and Coverage Shard 35; both were still
+running at 10:44Z with all other jobs green. That run also exhausted five
+attempts, so the watcher bound was raised from five to twelve attempts: still
+finite (eleven retries), but enough to survive repeated runner reclamation
+of one shard while a persistent real failure still fails the workflow.
 
 ## Status: external runner blocker (pre-mitigation history)
 
