@@ -1,0 +1,95 @@
+name: CI/CD Fast
+
+# Quick gate: static analysis, strict native pins and SQLite compatibility.
+# This run finishes in minutes and never waits on the sharded long suite.
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: Lint and Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.24'
+        cache: true
+
+    - name: Install linters
+      run: |
+        go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+        go install github.com/uudashr/gocognit/cmd/gocognit@v1.2.1
+        go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
+
+    - name: Build all packages
+      run: go build ./...
+
+    - name: go vet
+      run: go vet ./...
+
+    - name: staticcheck
+      run: staticcheck ./...
+
+    - name: Complexity debt ratchet
+      run: tools/check_complexity_debt.sh
+
+  fast-tests:
+    name: Fast Native Pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.24'
+        cache: true
+
+    - name: SOLID architecture checks
+      run: go test -timeout 10m -run '^TestSOLID_' ./...
+
+    - name: Cross-engine and coercion pins
+      run: |
+        go test -count=1 -run \
+          '^(TestCrossEngineFileMatrix|TestS66SQLiteFileCompatibility|TestCoreFuncBlobCoercion|TestCoreFuncTextPrefix|TestSumBlobCoercion)$' .
+
+  compat-test:
+    name: SQLite Compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: [lint, fast-tests]
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.24'
+        cache: true
+
+    - name: Install sqlite3
+      run: sudo apt-get update && sudo apt-get install -y sqlite3
+
+    - name: Run compatibility tests
+      run: go test -v -timeout 60s -run "^TestCompat" ./...
+
+  ci-fast-gates:
+    name: Fast Gates Complete
+    runs-on: ubuntu-24.04
+    needs: [lint, fast-tests, compat-test]
+    steps:
+    - name: Record fast gate completion
+      run: echo "All fast CI gates passed"

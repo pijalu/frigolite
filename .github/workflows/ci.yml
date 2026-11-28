@@ -1,5 +1,8 @@
-name: CI/CD
+name: CI/CD Long
 
+# Split long suite: every heavy check lives in its own short job (48-way
+# harness and coverage matrices). Quick static/native/compat gates run in the
+# separate `ci-fast.yml` workflow so they finish in minutes.
 on:
   push:
     branches: [main, master]
@@ -9,60 +12,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  lint:
-    name: Lint and Build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.24'
-        cache: true
-
-    - name: Install linters
-      run: |
-        go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-        go install github.com/uudashr/gocognit/cmd/gocognit@v1.2.1
-        go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
-
-    - name: Build all packages
-      run: go build ./...
-
-    - name: go vet
-      run: go vet ./...
-
-    - name: staticcheck
-      run: staticcheck ./...
-
-    - name: Complexity debt ratchet
-      run: tools/check_complexity_debt.sh
-
-  fast-tests:
-    name: Fast Native Pins
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.24'
-        cache: true
-
-    - name: SOLID architecture checks
-      run: go test -timeout 10m -run '^TestSOLID_' ./...
-
-    - name: Cross-engine and coercion pins
-      run: |
-        go test -count=1 -run \
-          '^(TestCrossEngineFileMatrix|TestS66SQLiteFileCompatibility|TestCoreFuncBlobCoercion|TestCoreFuncTextPrefix|TestSumBlobCoercion)$' .
-
   native-race:
     name: Native Race Shards
     runs-on: ubuntu-24.04
@@ -196,10 +145,41 @@ jobs:
     - name: Merge coverdata and check ratchet
       run: tools/merge_coverage_gate.sh "$RUNNER_TEMP/coverdata"
 
+  fast-gates-check:
+    name: Fast Gates Succeeded For This Commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+    - name: Wait for the CI/CD Fast run on this commit
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      run: |
+        for i in $(seq 1 60); do
+          result=$(gh api "repos/$GH_REPO/actions/workflows/ci-fast.yml/runs?head_sha=$SHA&per_page=1" \
+            --jq '.workflow_runs[0] | [(.status // ""), (.conclusion // "")] | @tsv' 2>/dev/null || true)
+          read -r status conclusion <<< "$result"
+          case "$status:$conclusion" in
+            completed:success)
+              echo "CI/CD Fast passed for $SHA"
+              exit 0 ;;
+            completed:*)
+              echo "FAIL: CI/CD Fast concluded $conclusion for $SHA" >&2
+              exit 1 ;;
+          esac
+          sleep 30
+        done
+        echo "FAIL: CI/CD Fast did not finish for $SHA" >&2
+        exit 1
+
   ci-gates:
     name: CI Gates Complete
     runs-on: ubuntu-24.04
-    needs: [lint, fast-tests, native-race, harness-race, coverage-merge]
+    needs: [native-race, harness-race, coverage-merge, build-cli, fast-gates-check]
     steps:
     - name: Record gate completion
       run: echo "All CI gates passed"
@@ -236,7 +216,6 @@ jobs:
   build-cli:
     name: Build CLI Binaries
     runs-on: ubuntu-24.04
-    needs: [lint, fast-tests]
     strategy:
       matrix:
         goos: [linux, darwin, windows]
@@ -273,32 +252,11 @@ jobs:
         path: build/frigolite-${{ matrix.goos }}-${{ matrix.goarch }}*
         if-no-files-found: error
 
-  compat-test:
-    name: SQLite Compatibility
-    runs-on: ubuntu-24.04
-    needs: [lint, fast-tests]
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.24'
-        cache: true
-
-    - name: Install sqlite3
-      run: sudo apt-get update && sudo apt-get install -y sqlite3
-
-    - name: Run compatibility tests
-      run: go test -v -timeout 60s -run "^TestCompat" ./...
-
   release:
     name: Create Release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    needs: [ci-gates, build-cli, compat-test]
+    needs: [ci-gates, build-cli]
 
     steps:
     - name: Download all built binaries

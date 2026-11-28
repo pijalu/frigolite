@@ -50,9 +50,10 @@
 > timeout, memory cap and strict leaf checker. Harness families are now
 > round-robin distributed over 24 shards so no single shard is overloaded.
 > GitHub hosted runners SIGTERM'd one shard job per run (no test failure).
-> Mitigation: a `workflow_run` watcher re-runs only failed jobs (max four
-> retries) and both harness matrices are now 48-way splits so each job is
-> shorter; no gate, baseline or leaf check relaxed. See the CI handoff.
+> Mitigation: `ci-fast.yml` holds the quick lint/pin/compat gates and
+> `ci.yml` (`CI/CD Long`) holds only split race/coverage jobs; a `workflow_run`
+> watcher re-runs failed jobs within a bounded attempt cap and the long gate
+> waits on the matching fast run. No gate, baseline or leaf was relaxed.
 
 ## Goal
 

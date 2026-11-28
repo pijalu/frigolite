@@ -11,7 +11,7 @@ name: Auto-retry CI/CD
 
 on:
   workflow_run:
-    workflows: [CI/CD]
+    workflows: [CI/CD, CI/CD Fast, CI/CD Long]
     types: [completed]
 
 jobs:

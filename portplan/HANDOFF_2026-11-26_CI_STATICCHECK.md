@@ -504,6 +504,17 @@ attempts, so the watcher bound was raised from five to twelve attempts: still
 finite (eleven retries), but enough to survive repeated runner reclamation
 of one shard while a persistent real failure still fails the workflow.
 
+Fast/long split (latest): `.github/workflows/ci-fast.yml` (`CI/CD Fast`) runs
+lint, staticcheck, complexity ratchet, SOLID, cross-engine/coercion pins and
+the SQLite compatibility test — all in minutes. `.github/workflows/ci.yml`
+(`CI/CD Long`) contains only native race, the 48-way race harness matrix, the
+48-way coverage matrix plus merge, CLI builds and release. A `fast-gates-check`
+job in the long run waits for the fast run with the same commit SHA and fails
+if it did not succeed, so a green long run still implies every quick gate is
+green. `ci-gates` depends on it; release depends on `ci-gates` and `build-cli`.
+The watcher covers all three workflow names. No threshold, baseline, leaf or
+skip was introduced.
+
 ## Status: external runner blocker (pre-mitigation history)
 
 Even after 24-way repartition and round-robin, one shard job per run is

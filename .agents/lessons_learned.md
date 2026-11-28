@@ -3259,4 +3259,7 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
     kills on every attempt: confirm via the raw job log (exit 143 + shutdown
     signal, no leaf) and halve each job's work by increasing the shard count
     (24→48) while keeping the full fixture union, strict leaf checker and
-    coverage ratchet unchanged.
+    coverage ratchet unchanged. Keep quick static/native/compat gates in a
+    separate fast workflow and put only sharded long jobs in the slow one; the
+    long aggregate gate must wait for the fast run with the same commit SHA via
+    the Actions API so green long still implies every quick gate passed.
