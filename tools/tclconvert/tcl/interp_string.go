@@ -79,41 +79,16 @@ func tclStringMatch(pattern, str []rune) bool {
 	px, sx := 0, 0
 	starPx, starSx := -1, 0
 	for sx < len(str) {
+		if px < len(pattern) && pattern[px] == '*' {
+			starPx, starSx = px, sx
+			px++
+			continue
+		}
 		if px < len(pattern) {
-			p := pattern[px]
-			switch {
-			case p == '*':
-				starPx, starSx = px, sx
-				px++
+			next, consumed := tclGlobConsume(pattern, px, str[sx])
+			if consumed {
+				px, sx = next, sx+1
 				continue
-			case p == '?':
-				px++
-				sx++
-				continue
-			case p == '[':
-				next, matched, ok := matchCharClass(pattern, px, str[sx])
-				if ok {
-					if matched {
-						px, sx = next, sx+1
-						continue
-					}
-				} else if str[sx] == '[' {
-					px++
-					sx++
-					continue
-				}
-			case p == '\\' && px+1 < len(pattern):
-				if pattern[px+1] == str[sx] {
-					px += 2
-					sx++
-					continue
-				}
-			default:
-				if p == str[sx] {
-					px++
-					sx++
-					continue
-				}
 			}
 		}
 		if starPx >= 0 {
@@ -128,6 +103,37 @@ func tclStringMatch(pattern, str []rune) bool {
 		px++
 	}
 	return px == len(pattern)
+}
+
+// tclGlobConsume matches one non-star pattern atom against ch. It returns the
+// next pattern index and whether the atom consumed ch.
+func tclGlobConsume(pattern []rune, px int, ch rune) (int, bool) {
+	switch p := pattern[px]; {
+	case p == '?':
+		return px + 1, true
+	case p == '[':
+		next, matched, ok := matchCharClass(pattern, px, ch)
+		if ok {
+			if matched {
+				return next, true
+			}
+			return px, false
+		}
+		if ch == '[' {
+			return px + 1, true
+		}
+		return px, false
+	case p == '\\' && px+1 < len(pattern):
+		if pattern[px+1] == ch {
+			return px + 2, true
+		}
+		return px, false
+	default:
+		if p == ch {
+			return px + 1, true
+		}
+		return px, false
+	}
 }
 
 // matchCharClass matches one `[...]` class starting at pattern[px]. It returns
