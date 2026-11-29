@@ -1424,28 +1424,7 @@ func tclFormat(format string, args []string) string {
 func parseTclFormatSpec(format string, pos int) (string, byte, int, bool) {
 	var spec strings.Builder
 	spec.WriteByte('%')
-	pos++
-	for pos < len(format) && strings.ContainsRune("-+ #0", rune(format[pos])) {
-		spec.WriteByte(format[pos])
-		pos++
-	}
-	for pos < len(format) && (isASCIIDigit(format[pos]) || format[pos] == '*') {
-		spec.WriteByte(format[pos])
-		pos++
-	}
-	precision := false
-	if pos < len(format) && format[pos] == '.' {
-		precision = true
-		spec.WriteByte('.')
-		pos++
-		for pos < len(format) && (isASCIIDigit(format[pos]) || format[pos] == '*') {
-			spec.WriteByte(format[pos])
-			pos++
-		}
-	}
-	for pos < len(format) && strings.ContainsRune("lhLqjzt", rune(format[pos])) {
-		pos++
-	}
+	pos, precision := collectTclFormatPrefix(&spec, format, pos+1)
 	if pos >= len(format) {
 		return spec.String(), 0, len(format), false
 	}
@@ -1454,6 +1433,36 @@ func parseTclFormatSpec(format string, pos int) (string, byte, int, bool) {
 		spec.WriteString(".6")
 	}
 	return spec.String(), verb, pos + 1, true
+}
+
+// collectTclFormatPrefix consumes the flags, width, precision and length
+// modifiers after '%', appending the parts that survive into the Go format
+// spec. It returns the conversion position and whether precision was given.
+func collectTclFormatPrefix(spec *strings.Builder, format string, pos int) (int, bool) {
+	for pos < len(format) && strings.ContainsRune("-+ #0", rune(format[pos])) {
+		spec.WriteByte(format[pos])
+		pos++
+	}
+	pos = appendTclFormatDigits(spec, format, pos)
+	precision := false
+	if pos < len(format) && format[pos] == '.' {
+		precision = true
+		spec.WriteByte('.')
+		pos = appendTclFormatDigits(spec, format, pos+1)
+	}
+	for pos < len(format) && strings.ContainsRune("lhLqjzt", rune(format[pos])) {
+		pos++
+	}
+	return pos, precision
+}
+
+// appendTclFormatDigits copies a width or precision field (digits or '*').
+func appendTclFormatDigits(spec *strings.Builder, format string, pos int) int {
+	for pos < len(format) && (isASCIIDigit(format[pos]) || format[pos] == '*') {
+		spec.WriteByte(format[pos])
+		pos++
+	}
+	return pos
 }
 
 // isASCIIDigit reports whether c is an ASCII decimal digit.
