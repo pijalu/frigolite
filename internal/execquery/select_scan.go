@@ -537,6 +537,7 @@ func newScanState(e *SelectEngine, s *sql.SelectStmt, colDefs []sql.ColumnDef, n
 		s:                      s,
 		colDefs:                colDefs,
 		hasJoins:               hasJoins,
+		offsetsNeeded:          statementUsesOffsetFunc(s),
 		whereExpr:              plan.whereExpr,
 		affinityCols:           affinityCols,
 		affPlan:                newAffinityPlan(colDefs, plan.wrapCols),

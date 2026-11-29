@@ -13,8 +13,11 @@ func (st *scanState) scanRow(payload []byte, rowID int64, tableOffset int64, tab
 	st.rowsVisited++
 	// sqlite_offset's OP_Offset source: this scan's table b-tree cursor
 	// position (the row's cell payload start). Cleared state survives — the
-	// scan entry saved and restores the outer scan's values.
-	st.e.ctx.SetScanRowOffsets(tableOffset, tableOffsetOK, 0, false, nil)
+	// scan entry saved and restores the outer scan's values. Statements
+	// without sqlite_offset() have no reader for the capture: skip it.
+	if st.offsetsNeeded {
+		st.e.ctx.SetScanRowOffsets(tableOffset, tableOffsetOK, 0, false, nil)
+	}
 	if st.barePassthrough {
 		return st.scanRowBarePassthrough(payload, rowID)
 	}
@@ -70,6 +73,10 @@ type scanState struct {
 	s        *sql.SelectStmt
 	colDefs  []sql.ColumnDef
 	hasJoins bool
+	// offsetsNeeded gates the per-row payload-offset capture: both the batch
+	// path's PayloadOffset decode and SetScanRowOffsets exist solely for
+	// sqlite_offset() (see select_offset_gate.go).
+	offsetsNeeded bool
 	// rowsVisited counts the rows this scan stepped (SQLite's
 	// SQLITE_STMTSTATUS_FULLSCAN_STEP counts the rows advanced past, i.e.
 	// one less than the rows visited).

@@ -153,6 +153,32 @@ reads vs cell copies vs the window gather; compare against SQLite's
 balance_nonroot cost shape. GC/alloc machinery fills the rest of the
 window (growslice/spanSet — the per-row index-cell builds allocate).
 
+## Scan lever landed (2026-11-30): per-row offset capture gating
+
+The scan-lane profile (agent-run) showed the scan triple-decodes: the
+batch callback called `LeafBatch.PayloadOffset(i)` (re-decoding the two
+cell varints `Cell` just decoded, 12% of samples), `SetScanRowOffsets`
+wrote 5 fields per row (2.4%), and the record header parsed all serial
+types for a single-slot lane. Landed the GATE form of the lever (the
+offset-derivation variant regressed func6's offrec validation in family
+mode and was reverted): `statementUsesOffsetFunc` (select_offset_gate.go)
+walks the statement's evaluated expressions for a sqlite_offset() call;
+`scanState.offsetsNeeded` skips both per-row costs when the statement has
+no reader for the captured offsets (they answer NULL either way).
+Subqueries count as uses without descending.
+
+Phase-isolated scan A/B: 35.7-36.0M -> 46.1M rows/s = **1.29×** (gap
+2.15× -> 1.83×). Full coverage gate NEW=0 at 67.9%.
+
+**Verification lesson (recorded in lessons_learned.md)**: the func6
+"regressions" during this slice were a FAMILY-MODE artifact —
+`FRIGOLITE_TEST=func6` failures reproduce at pristine HEAD and at every
+recent commit (the gate's full-suite shard mode passes func6 NEW=0 at the
+same trees). The debug chain (offset-derivation fix -> start/end mixup ->
+pool bisect -> double-release guard) chased a harness-filter artifact
+until the pristine-HEAD check exposed it. A family-mode-only failure
+MUST be reproduced in full-suite/gate mode before any engine change.
+
 ## Slice 2 (re-measured 2026-11-30: modest ceiling, queued)
 
 Post-slice-1 profile (`ONLYPHASE=group-by CPUPROFILE=...`, 800 passes):

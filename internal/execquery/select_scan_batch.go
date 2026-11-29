@@ -39,7 +39,11 @@ func (st *scanState) runScanBatch(cursor *btree.Cursor) (saved bool, err error) 
 				}
 				return false, nil // clean EOF (the cursor loop breaks silently)
 			}
-			off, offOK := b.PayloadOffset(i)
+			var off int64
+			var offOK bool
+			if st.offsetsNeeded {
+				off, offOK = b.PayloadOffset(i)
+			}
 			if err := st.scanRow(payload, rowID, off, offOK); err != nil {
 				return false, err
 			}
