@@ -15,7 +15,6 @@ gocyclo	16	execexpr	(*Evaluator).evalBinaryOp	./internal/execexpr/expression_row
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
 gocyclo	17	execquery	(*SelectEngine).joinBaseWalkCandidate	./internal/execquery/select_join_scan.go
 gocyclo	16	execquery	parseRecordSerialTypesOffsetsInto	./internal/execquery/select_scan_helpers.go
-gocyclo	18	execquery	classifyVtabRowValue	./internal/execquery/vtab_bestindex.go
 gocyclo	17	fts	fts3GetNextToken	./internal/fts/exprtest.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
 gocyclo	17	pager	openPager	./internal/pager/pageropen.go

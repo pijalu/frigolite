@@ -678,17 +678,9 @@ func classifyVtabRowValue(b *vtabPlanBuilder, conjunct sql.Expr, bo *sql.BinaryO
 		return false
 	}
 	// The value side is either a row value of constants or a subquery
-	// (`(a, b) = (SELECT 9, 10)` — its projected columns are the elements).
-	var rElems []sql.Expr
-	var rSub *sql.Subquery
-	if rRow, ok := unwrapParenExpr(bo.Right).(*sql.RowValue); ok {
-		rElems = rRow.Values
-	} else if sub, ok := unwrapParenExpr(bo.Right).(*sql.Subquery); ok {
-		rSub = sub
-	} else {
-		return false
-	}
-	if rSub != nil && len(rSub.Select.Columns) != len(lRow.Values) {
+	// whose projected columns are the elements.
+	rElems, rSub, ok := vtabRowValueRightSide(bo.Right, len(lRow.Values))
+	if !ok {
 		return false
 	}
 	terms := len(lRow.Values)
@@ -713,30 +705,55 @@ func classifyVtabRowValue(b *vtabPlanBuilder, conjunct sql.Expr, bo *sql.BinaryO
 		if !b.usable(value) {
 			continue
 		}
-		synthetic := &sql.BinaryOp{Left: lRow.Values[i], Right: value, Operator: bo.Operator}
-		if eqSplit {
-			// The per-element EQ terms FULLY implement the comparison —
-			// omitting them omits the original conjunct from the residual.
-			// An ordering split is only the first-difference PREFIX: the
-			// residual keeps the full row-value comparison (rowvalue5-1.16:
-			// (a,b) < ('a','b') must still filter the vtab's row).
-			b.rememberOrigin(synthetic, conjunct)
-		}
-		offeredOp := op
-		if !eqSplit {
-			// The first-difference prefix of `(a, b) < (x, y)` is `a <= x`
-			// (a < x OR (a = x AND b < y)); the strict operators widen.
-			switch op {
-			case "<":
-				offeredOp = "<="
-			case ">":
-				offeredOp = ">="
-			}
-		}
-		b.add(synthetic, col, vtabOpFor(offeredOp), b.usable(value), false)
+		addVtabRowValueConstraint(b, conjunct, lRow.Values[i], value, op, col, eqSplit)
 		offered++
 	}
 	return offered > 0
+}
+
+// vtabRowValueRightSide resolves the value side of a row-value comparison:
+// a row value of constants or a subquery whose projections are the elements.
+// A subquery with the wrong projection count cannot be split and is declined.
+func vtabRowValueRightSide(right sql.Expr, leftLen int) ([]sql.Expr, *sql.Subquery, bool) {
+	if rRow, ok := unwrapParenExpr(right).(*sql.RowValue); ok {
+		return rRow.Values, nil, true
+	}
+	if sub, ok := unwrapParenExpr(right).(*sql.Subquery); ok {
+		if len(sub.Select.Columns) != leftLen {
+			return nil, nil, false
+		}
+		return nil, sub, true
+	}
+	return nil, nil, false
+}
+
+// addVtabRowValueConstraint offers one per-element constraint. EQ splits
+// fully implement the comparison (so the original conjunct leaves the residual);
+// ordering splits only offer the first-difference prefix and keep the full
+// row-value comparison in the residual (rowvalue5-1.16).
+func addVtabRowValueConstraint(b *vtabPlanBuilder, conjunct, expr, value sql.Expr, op string, col int, eqSplit bool) {
+	synthetic := &sql.BinaryOp{Left: expr, Right: value, Operator: op}
+	if eqSplit {
+		b.rememberOrigin(synthetic, conjunct)
+	}
+	offeredOp := vtabRowValueOfferedOp(op, eqSplit)
+	b.add(synthetic, col, vtabOpFor(offeredOp), b.usable(value), false)
+}
+
+// vtabRowValueOfferedOp widens strict ordering operators for the first-
+// difference prefix: `(a, b) < (x, y)` offers `a <= x` (a < x OR (a = x AND
+// b < y)). Equality splits keep the original operator.
+func vtabRowValueOfferedOp(op string, eqSplit bool) string {
+	if eqSplit {
+		return op
+	}
+	switch op {
+	case "<":
+		return "<="
+	case ">":
+		return ">="
+	}
+	return op
 }
 
 // vtabOpFor maps the comparison operator to its constraint kind.
