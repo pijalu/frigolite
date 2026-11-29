@@ -8,7 +8,6 @@ gocognit	33	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
 gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
 gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
-gocognit	37	execdml	(*DMLExecutor).extractRange	./internal/execdml/or.go
 gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	35	execquery	(*SelectEngine).orderJoinRightByAutomaticIndex	./internal/execquery/select_join_plan.go
@@ -54,7 +53,6 @@ gocyclo	20	execdml	(*DMLExecutor).indexConflictEntry	./internal/execdml/dml_corr
 gocyclo	17	execdml	(*DMLExecutor).execInsertInnerBody	./internal/execdml/insert_core.go
 gocyclo	18	execdml	(*DMLExecutor).insertRowSh	./internal/execdml/insert_row.go
 gocyclo	16	execdml	(*DMLExecutor).extractEquality	./internal/execdml/or.go
-gocyclo	22	execdml	(*DMLExecutor).extractRange	./internal/execdml/or.go
 gocyclo	20	execdml	(*DMLExecutor).planOrIndexScan	./internal/execdml/or.go
 gocyclo	17	execdml	(*DMLExecutor).wrSeekRowByPK	./internal/execdml/wr_index_tail.go
 gocyclo	27	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go

@@ -578,75 +578,94 @@ func (e *DMLExecutor) extractRange(expr sql.Expr, outerCols map[string]bool) (*o
 	case *sql.BinaryOp:
 		switch v.Operator {
 		case "GLOB", "LIKE":
-			// A LIKE/GLOB prefix serves the branch as a range scan
-			// (SQLite: "SEARCH t2 USING INDEX t2f (f>? AND f<?)").
-			col, ok := columnRefName(v.Left)
-			if !ok {
-				return nil, false
-			}
-			pattern, ok := execquery.LikeGlobPatternConst(v.Right)
-			if !ok {
-				return nil, false
-			}
-			low, high, ok := execquery.LikeGlobRangeBounds(pattern, v.Escape, v.HasEscape, v.Operator == "GLOB")
-			if !ok {
-				return nil, false
-			}
-			return &orRange{Col: col, Lower: low, LowerInclusive: true, Upper: high, UpperInclusive: false, ApplyAffinity: false, LikeGlob: true}, true
+			return extractLikeGlobRange(v)
 		case ">", ">=", "<", "<=":
-			col, ok := columnRefName(v.Left)
-			var bound interface{}
-			op := v.Operator
-			if ok {
-				bound, ok = e.evalConstExpr(v.Right, outerCols)
-			}
-			if !ok {
-				// The constant may be on the left: "1000000 < b" is the
-				// range b > 1000000.
-				col, ok = columnRefName(v.Right)
-				if !ok {
-					return nil, false
-				}
-				bound, ok = e.evalConstExpr(v.Left, outerCols)
-				if !ok {
-					return nil, false
-				}
-				op = flipComparison(v.Operator)
-			}
-			if bound == nil {
-				// A NULL-constant bound ("col < NULL") compares NULL: the
-				// term is never true and must stay residual, where its
-				// evaluation rejects every row (a bound the matcher skips
-				// would match everything — rowvalue2-4.IDX2's `b < NULL`).
-				return nil, false
-			}
-			rng := &orRange{Col: col, ApplyAffinity: true}
-			switch op {
-			case ">":
-				rng.Lower, rng.LowerInclusive = bound, false
-			case ">=":
-				rng.Lower, rng.LowerInclusive = bound, true
-			case "<":
-				rng.Upper, rng.UpperInclusive = bound, false
-			case "<=":
-				rng.Upper, rng.UpperInclusive = bound, true
-			}
-			return rng, true
+			return e.extractComparisonRange(v, outerCols)
 		}
 	case *sql.Between:
-		col, ok := columnRefName(v.Operand)
-		if !ok {
-			return nil, false
-		}
-		lower, okLower := e.evalConstExpr(v.Low, outerCols)
-		upper, okUpper := e.evalConstExpr(v.High, outerCols)
-		if !okLower || !okUpper || lower == nil || upper == nil {
-			// A NULL BETWEEN bound never compares true: stay residual.
-			return nil, false
-		}
-		return &orRange{Col: col, Lower: lower, LowerInclusive: true, Upper: upper, UpperInclusive: true, ApplyAffinity: true}, true
+		return e.extractBetweenRange(v, outerCols)
 	}
 	return nil, false
+}
+
+// extractLikeGlobRange turns a LIKE/GLOB prefix into a range scan.
+func extractLikeGlobRange(v *sql.BinaryOp) (*orRange, bool) {
+	col, ok := columnRefName(v.Left)
+	if !ok {
+		return nil, false
+	}
+	pattern, ok := execquery.LikeGlobPatternConst(v.Right)
+	if !ok {
+		return nil, false
+	}
+	low, high, ok := execquery.LikeGlobRangeBounds(pattern, v.Escape, v.HasEscape, v.Operator == "GLOB")
+	if !ok {
+		return nil, false
+	}
+	return &orRange{Col: col, Lower: low, LowerInclusive: true, Upper: high, UpperInclusive: false, ApplyAffinity: false, LikeGlob: true}, true
+}
+
+// extractComparisonRange turns an ordered comparison into a one-sided range.
+func (e *DMLExecutor) extractComparisonRange(v *sql.BinaryOp, outerCols map[string]bool) (*orRange, bool) {
+	col, op, bound, ok := e.comparisonRangeOperands(v, outerCols)
+	if !ok || bound == nil {
+		// A NULL-constant bound compares NULL: the term is never true and
+		// must stay residual, where its evaluation rejects every row.
+		return nil, false
+	}
+	rng := &orRange{Col: col, ApplyAffinity: true}
+	setRangeBound(rng, op, bound)
+	return rng, true
+}
+
+// comparisonRangeOperands resolves the indexed column, comparison direction
+// and constant bound, flipping the direction when the constant is on the left.
+func (e *DMLExecutor) comparisonRangeOperands(v *sql.BinaryOp, outerCols map[string]bool) (string, string, interface{}, bool) {
+	col, leftOK := columnRefName(v.Left)
+	if leftOK {
+		bound, boundOK := e.evalConstExpr(v.Right, outerCols)
+		if boundOK {
+			return col, v.Operator, bound, true
+		}
+	}
+	col, rightOK := columnRefName(v.Right)
+	if !rightOK {
+		return "", "", nil, false
+	}
+	bound, boundOK := e.evalConstExpr(v.Left, outerCols)
+	if !boundOK {
+		return "", "", nil, false
+	}
+	return col, flipComparison(v.Operator), bound, true
+}
+
+// setRangeBound fills the lower or upper side selected by the comparison.
+func setRangeBound(rng *orRange, op string, bound interface{}) {
+	switch op {
+	case ">":
+		rng.Lower, rng.LowerInclusive = bound, false
+	case ">=":
+		rng.Lower, rng.LowerInclusive = bound, true
+	case "<":
+		rng.Upper, rng.UpperInclusive = bound, false
+	case "<=":
+		rng.Upper, rng.UpperInclusive = bound, true
+	}
+}
+
+// extractBetweenRange turns a BETWEEN predicate into a closed range.
+func (e *DMLExecutor) extractBetweenRange(v *sql.Between, outerCols map[string]bool) (*orRange, bool) {
+	col, ok := columnRefName(v.Operand)
+	if !ok {
+		return nil, false
+	}
+	lower, okLower := e.evalConstExpr(v.Low, outerCols)
+	upper, okUpper := e.evalConstExpr(v.High, outerCols)
+	if !okLower || !okUpper || lower == nil || upper == nil {
+		// A NULL BETWEEN bound never compares true: stay residual.
+		return nil, false
+	}
+	return &orRange{Col: col, Lower: lower, LowerInclusive: true, Upper: upper, UpperInclusive: true, ApplyAffinity: true}, true
 }
 
 // flipComparison returns the comparison that is equivalent to the given one
