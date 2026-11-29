@@ -549,4 +549,34 @@ correctly configured local `-race` replay of shard 35 (`FRIGOLITE_SHARD_INDEX=35
 FRIGOLITE_SHARD_COUNT=48`, 30m timeout) completed in 131s with only the
 expected baseline leaves. The automatic watcher fired within seconds of each
 completion and advanced the run attempt; several reruns then sat queued for
-30-50m before starting. The bounded retry sequence is still in progress.
+30-50m before starting. That sequence later exhausted its cap; see the
+resolution below.
+
+## Resolution: green run `46213399875`
+
+Shard 35 was not random: `selectG-110` is `SELECT (VALUES(1)..(50001))`, and
+`slotCollector.slot` copied its entire step stack for every literal while the
+compound chain pushed one step per branch — O(n²) live paths. A `-memprofile`
+of that case showed 18.78 GB in `slotCollector.slot`; the CI runner's ~7 GB
+host then SIGTERM'd every job containing that family. Commit `3c50e1dc2`
+bounds slot paths to depth 128 and falls back to the unchanged COW walker
+beyond it (`internal/exec/template_slotpath_depth_test.go` pins the fallback).
+Local replay of `selectG-110` dropped from 10.1 GB / 84s to 418 MB / 21s, and
+the full shard-35 leaf check reports NEW=0. Once all 48 coverage shards
+finally passed, the previously latent merge-gate glob was exposed: Go writes
+`covmeta.<hash>`, not `*.covmeta`, so the merge saw zero directories. Commit
+`b32a5fc2d` matches the real prefix (plus the old suffix), creates the merge
+output dir, and keeps the 48-directory check and 48.3% ratchet intact; merging
+the run's 48 downloaded artifacts locally reports 48.3% against 48.3%.
+
+Final push run `46213399875` on `main` / `b32a5fc2d` (workflow_dispatch
+profile job not applicable on push) completed `conclusion=success` on attempt
+1 at 03:05:32Z. All 48 `Race JSON Harness` and all 48 `Coverage Shard` jobs
+are `success`; `Native Race Shards`, `Sharded Coverage Gate`,
+`Fast Gates Succeeded For This Commit` and `CI Gates Complete` are `success`.
+Of 107 job records, 105 are `success` and 2 are the expected non-applicable
+`Profile Full Go Test Suite` (dispatch-only) and `Create Release` (tag-only)
+skips — no shard was skipped. No `continue-on-error`, threshold, baseline,
+leaf check or timeout was weakened; retries remained bounded at 12 attempts
+with `actions: write` and now a 180s cooldown. Local verify command printed
+`PASS`.

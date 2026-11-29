@@ -60,7 +60,13 @@
 > nine attempts; every failure was an external `runner has received a shutdown
 > signal` (exit 143) on shard 35. Dispatch run `46199656488` also invoked the
 > optional 62m profile job and lost shard 35 plus profile to the same kills.
-> A fresh push run follows; no threshold, leaf or gate changed.
+> Profiling traced the recurring shard-35 kill to a quadratic slot-path walk
+> over selectG-110's 50k-row VALUES chain (10.1 GB peak); bounding template
+> slot-path depth cut that to 418 MB. The merge gate also needed Go's
+> `covmeta.*` filename prefix. Final push run **`46213399875`** on `main`
+> (`b32a5fc2d`) completed `success` on attempt 1: 48/48 race and 48/48
+> coverage shards green, 105 jobs green, only the two optional
+> dispatch/tag-only jobs skipped. No threshold, leaf or gate changed.
 
 ## Goal
 
