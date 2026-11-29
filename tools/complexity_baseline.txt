@@ -1,5 +1,4 @@
 gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
-gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	frigolite	Open	./frigolite.go
