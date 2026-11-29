@@ -63,7 +63,15 @@ cache, WHERE-shape memo, formatConditions skip — R14 §7 #3/#4/#5 landed).
    point-delete, truncate paths.
 2. **count-star per-page cost**: a leaner page-visit for the count walk
    (avoid the canary re-derive / full memo-hit validation per page, or keep
-   a cursor across pages like C's sqlite3BtreeCount).
+   a cursor across pages like C's sqlite3BtreeCount). IMPLEMENTED
+   2026-11-29: `countPageEntries` now parses each page fresh into a
+   stack-local `storage.BTreePage` via `storage.ParsePageInto` — the exact
+   parse the memo's miss path runs — instead of consulting `ParsedBTree`
+   (whose hit path re-compares the header span with `bytes.Equal` = 31.8%
+   of the phase's samples, plus memo atomics and the canary re-derive per
+   page). Same validation, same errors, same visit order; C's
+   parse-once-per-touch cost model (btreeInitPage). A/B round 1:
+   1.456B → 1.895B rows/s = **1.30×**.
 3. **indexed-update**: extend the 11-26 index-def cache to
    `planUpdateSeek`/`indexColumnListText`/`parseIndexKey*` callers; kill the
    per-statement ToUpper + candidate re-scan.

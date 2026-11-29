@@ -45,8 +45,16 @@ func (t *BTree) countPageEntries(pageNum uint32, depth int, n *int64) error {
 		return err
 	}
 	coff := contentOffset(pg.PageNum)
-	page, err := pg.ParsedBTree(int(t.pageSize), coff)
-	if err != nil {
+	// Parse fresh per visit instead of consulting the page-parse memo: the
+	// memo's hit path re-validates the header bytes (bytes.Equal over the
+	// header + pointer-array span) and re-derives the canary on EVERY page
+	// of the walk, which dominated a real count-star phase (31.8%
+	// bytes.Equal plus the memo atomics). storage.ParsePageInto is the
+	// exact parse the memo's miss path runs — same validation, same
+	// errors — into this frame's stack-local struct, C's parse-once-per-
+	// page-touch cost model (btreeInitPage) with no shared-struct canary.
+	var page storage.BTreePage
+	if _, err := storage.ParsePageInto(pg.Data, int(t.pageSize), coff, &page); err != nil {
 		return err
 	}
 	switch page.PageType {
@@ -61,7 +69,7 @@ func (t *BTree) countPageEntries(pageNum uint32, depth int, n *int64) error {
 		return nil
 	}
 	for i := 0; i < int(page.CellCount); i++ {
-		child, cerr := interiorChildPtr(pg, page, coff, i, int(t.pageSize))
+		child, cerr := interiorChildPtr(pg, &page, coff, i, int(t.pageSize))
 		if cerr != nil {
 			return cerr
 		}
