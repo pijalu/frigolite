@@ -233,14 +233,18 @@ func processTestFile(testFile, base, outDir string, verbose bool) outcome {
 		return outcomeSkipped
 	}
 
-	// Write JSON output. Compress large fixtures: many compatibility corpora
-	// contain repeated SQL and compress dramatically without changing schema.
+	return writeConvertedFixture(base, outDir, &td, len(stmts), verbose)
+}
+
+// writeConvertedFixture marshals a converted corpus, compresses it when it
+// exceeds the fixture threshold, writes it under base.json[.gz] and removes
+// the stale counterpart. Any I/O or encoding failure is an outcomeError.
+func writeConvertedFixture(base, outDir string, td *TestFileData, stmtsLen int, verbose bool) outcome {
 	jsonData, err := json.MarshalIndent(td, "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "json error %s: %v\n", base, err)
 		return outcomeError
 	}
-
 	outPath := filepath.Join(outDir, base+".json")
 	if len(jsonData) > compressedFixtureThreshold {
 		outPath += ".gz"
@@ -262,9 +266,8 @@ func processTestFile(testFile, base, outDir string, verbose bool) outcome {
 		fmt.Fprintf(os.Stderr, "remove stale fixture %s: %v\n", alternatePath, err)
 		return outcomeError
 	}
-
 	if verbose {
-		fmt.Printf("%s: %d tests, %d statements\n", base, len(td.Tests), len(stmts))
+		fmt.Printf("%s: %d tests, %d statements\n", base, len(td.Tests), stmtsLen)
 	}
 	return outcomeProcessed
 }

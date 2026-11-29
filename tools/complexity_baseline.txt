@@ -20,7 +20,6 @@ gocyclo	17	pager	openPager	./internal/pager/pageropen.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
 gocyclo	16	vtab	moduleCommandWords	./internal/vtab/tclcmd_callback.go
 gocyclo	16	frigolite	collectStmtReadTables	./stmt.go
-gocyclo	18	main	processTestFile	./tools/tclconvert/main.go
 gocyclo	17	tcl	(*Interp).rewriteEmbeddedQueryExpr	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	commandSQLite3	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
