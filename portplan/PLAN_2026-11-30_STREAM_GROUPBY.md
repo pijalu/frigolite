@@ -132,6 +132,19 @@ against a row whose stored-column values are the same phase-1 decode.
 | point-select | 451,424 | 716,525 | 1.59× |
 | file-insert | 10,264 | 5,078 | frigolite 2.0× faster |
 
+## Next unit opening (2026-11-30): insert 4.94× = index maintenance
+
+The insert gap is the SECONDARY-INDEX write path, not the table b-tree:
+`ONLYPHASE=insert -rows 50000` WITHOUT `-index` runs 543k ops/s (near the
+oracle's 912k with-index pace), while the canonical paired run (with
+`CREATE INDEX i1`) measures 184k vs 912k = 4.94×. This reproduces R14 §1's
+attribution (index maint = 2.4µs + 185 allocs of a 3.35µs insert). The
+unit's profile target: the indexed-insert path's per-row index-cell work —
+the S33 [indexed cols..., PK tail] payload build, `RecordPayloadCompare`
+seek, and the write-side decode (R14 §6.1's decode-free comparator
+prototype validated byte-identical +25-31% inserts). Profile with
+`ONLYPHASE=insert CPUPROFILE=... go run . -index -reps 1 -rows 50000`.
+
 ## Slice 2 (re-measured 2026-11-30: modest ceiling, queued)
 
 Post-slice-1 profile (`ONLYPHASE=group-by CPUPROFILE=...`, 800 passes):
