@@ -179,13 +179,9 @@ func init() {
 // dispatchCommand runs cmd via the command-handler map, falling back to
 // user-defined procs and finally silently ignoring unknown commands.
 func (i *Interp) dispatchCommand(cmd string, rawWords []rawWord, args []string, localVars map[string]string) error {
-	// A callback interp's registered commands (the harness binds `db` and
-	// the named connection adapters) drive LIVE connections — they precede
-	// every converter branch: e_walckpt's busy_handler `db2 eval commit`
-	// at the invocation count commits db2's transaction, and the tvfs
-	// callbacks' db5/db6 reads run against the live connections. The
-	// converter itself never registers callback commands, so conversion
-	// time is unaffected.
+	// Callback commands drive LIVE connections and precede every converter
+	// branch: e_walckpt's busy_handler commits db2, and tvfs callbacks read
+	// db5/db6. The converter never registers these, so conversion is stable.
 	if fn, ok := i.callbackCommands[cmd]; ok {
 		result, err := fn(args)
 		i.vars[""] = result
@@ -194,141 +190,191 @@ func (i *Interp) dispatchCommand(cmd string, rawWords []rawWord, args []string, 
 	if fn, ok := commandHandlers[cmd]; ok {
 		return fn(i, rawWords, args, localVars)
 	}
-	// e_walckpt's file-hash helpers (e_walckpt.test:27-44): the procs hash
-	// the fixture databases with md5file and report which files a
-	// checkpoint changed. Their bodies need a runtime md5file command and a
-	// runtime conditional — the semantics are fully pinned in the C, so the
-	// invocation emits the purpose-built step directly.
-	if cmd == "save_db_hashes" {
-		i.stmts = append(i.stmts, Stmt{Type: "save_db_hashes", SQL: "test.db test.db2 test.db3", TestName: i.curTest})
-		i.vars[""] = ""
+	if dispatchHashHelpers(i, cmd) {
 		return nil
 	}
-	if cmd == "compare_db_hashes" {
-		i.stmts = append(i.stmts, Stmt{Type: "compare_db_hashes", SQL: "test.db test.db2 test.db3", TestName: i.curTest})
-		i.vars[""] = catchResultPlaceholder
-		return nil
+	if handled, err := dispatchDefaultCallback(i, cmd, args); handled {
+		return err
 	}
-	// The harness's per-call default: resolve fixture connection names
-	// against the live set — BEFORE the converter's named-db capture, which
-	// would silently swallow a callback interp's `db5 eval` (the adapters
-	// were bound at interp build time, before later scenarios opened their
-	// connections).
-	if i.defaultCallbackCmd != nil {
-		if result, err, ok := i.defaultCallbackCmd(cmd, args); ok {
-			i.vars[""] = result
-			return err
-		}
+	if handled, err := dispatchNamedDBFunction(i, cmd, args); handled {
+		return err
 	}
-	if len(args) > 0 && (args[0] == "func" || args[0] == "function") {
-		start := len(i.stmts)
-		if err := i.dbFunction(args); err != nil {
-			return err
-		}
-		for idx := start; idx < len(i.stmts); idx++ {
-			i.stmts[idx].Database = cmd
-		}
-		return nil
+	if handled, err := dispatchNamedDBUpdateHook(i, cmd, args); handled {
+		return err
 	}
-	if len(args) > 0 && args[0] == "update_hook" {
-		// <db> update_hook <proc> — sqlite3_update_hook registration
-		// (tkt-f7b4edec.test: db1 update_hook update_hook). The callback
-		// receives (INSERT|UPDATE|DELETE, database, table, rowid) and
-		// recording procs append it to a fixture global the do_test bodies
-		// read back (`lappend ::HOOKS $args`). With an empty proc name the
-		// hook clears (test1.c sqlite3_update_hook's NULL form); the bare
-		// query form is not used by the corpus and fails loudly.
-		if len(args) > 1 && strings.TrimSpace(args[1]) != "" {
-			procName := strings.TrimPrefix(strings.TrimSpace(args[1]), "::")
-			step := Stmt{Type: "update_hook", Database: cmd, TestName: i.curTest, AuthProc: procName}
-			if proc, ok := i.procs[procName]; ok {
-				step.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
-				step.FunctionProc = proc.Name
-				step.FunctionBody = proc.Body
-				if i.trackedVars == nil {
-					i.trackedVars = make(map[string]bool)
-				}
-				if i.dynamicVars == nil {
-					i.dynamicVars = make(map[string]bool)
-				}
-				for _, name := range NotifyScriptVarTargets(proc.Body) {
-					i.trackedVars[name] = true
-					// A `set NAME <value>` reset before the next callback
-					// run is a runtime_var_reset (the hook list starts over).
-					i.dynamicVars[name] = true
-				}
-			}
-			i.trackCallbackVars(step.CallbackVars, step.FunctionBody)
-			i.stmts = append(i.stmts, step)
-			return nil
-		}
-		if len(args) > 1 {
-			i.stmts = append(i.stmts, Stmt{Type: "update_hook", Database: cmd, TestName: i.curTest})
-			return nil
-		}
-		return &UnsupportedCommandError{Cmd: cmd + " update_hook (bare query form)"}
+	if handled, err := dispatchNamedDBEvalCloseUnlock(i, cmd, rawWords, args, localVars); handled {
+		return err
 	}
-	if len(args) > 0 && (args[0] == "eval" || args[0] == "close" || args[0] == "unlock_notify") {
-		if args[0] == "close" {
-			i.stmts = append(i.stmts, Stmt{Type: "close_named_db", Database: cmd, TestName: i.curTest})
-			return nil
-		}
-		if args[0] == "unlock_notify" {
-			// sqlite3_unlock_notify on a named connection (notify1.test):
-			// with a script, the callback fires when the blocking
-			// connection's transaction ends (or immediately when none);
-			// with no script, the pending callback is cancelled. The
-			// script's write targets are globals the callbacks maintain
-			// (lappend lUnlock db) — a later `set lUnlock` body value is a
-			// runtime_var assertion against them.
-			step := Stmt{Type: "unlock_notify", Database: cmd, TestName: i.curTest}
-			if len(args) > 1 {
-				step.CallbackProcs = i.notifyScriptProcs(args[1])
-				step.FunctionScript = args[1]
-				if i.trackedVars == nil {
-					i.trackedVars = make(map[string]bool)
-				}
-				if i.dynamicVars == nil {
-					i.dynamicVars = make(map[string]bool)
-				}
-				for _, name := range NotifyScriptVarTargets(args[1]) {
-					i.trackedVars[name] = true
-					// A `set NAME <value>` reset before the next callback
-					// run is a runtime_expr (notify1-6.2.1's
-					// `set unlocked 0` must reach the harness).
-					i.dynamicVars[name] = true
-				}
-			}
-			i.stmts = append(i.stmts, step)
-			return nil
-		}
-		if len(rawWords) > 2 {
-			if err := i.dbEval(rawWords, args, localVars); err != nil {
-				return err
-			}
-			if len(i.stmts) > 0 {
-				i.stmts[len(i.stmts)-1].Database = cmd
-			}
-			return nil
-		}
+	if handled, err := dispatchTestVFSCommand(i, cmd, args); handled {
+		return err
 	}
-	if i.testvfsNames[cmd] {
-		if _, ok := testvfsOptionArity(args[0]); ok {
-			return commandTestVFSConfig(i, args, cmd)
-		}
-	}
-	if len(args) > 0 {
-		if _, ok := i.backupHandles[cmd]; ok {
-			if _, known := backupHandleArity(args[0]); known {
-				return i.backupHandleMethod(cmd, args)
-			}
-		}
+	if handled, err := dispatchBackupHandleCommand(i, cmd, args); handled {
+		return err
 	}
 	if proc, ok := i.procs[cmd]; ok {
 		return i.callProc(proc, args, localVars)
 	}
 	// Unknown command — silently ignore (many TCL commands are not needed)
 	return nil
+}
+
+// dispatchHashHelpers emits the e_walckpt file-hash marker steps.
+func dispatchHashHelpers(i *Interp, cmd string) bool {
+	switch cmd {
+	case "save_db_hashes":
+		i.stmts = append(i.stmts, Stmt{Type: "save_db_hashes", SQL: "test.db test.db2 test.db3", TestName: i.curTest})
+		i.vars[""] = ""
+	case "compare_db_hashes":
+		i.stmts = append(i.stmts, Stmt{Type: "compare_db_hashes", SQL: "test.db test.db2 test.db3", TestName: i.curTest})
+		i.vars[""] = catchResultPlaceholder
+	default:
+		return false
+	}
+	return true
+}
+
+// dispatchDefaultCallback resolves fixture connection names before named-db capture.
+func dispatchDefaultCallback(i *Interp, cmd string, args []string) (bool, error) {
+	if i.defaultCallbackCmd == nil {
+		return false, nil
+	}
+	result, err, ok := i.defaultCallbackCmd(cmd, args)
+	if !ok {
+		return false, nil
+	}
+	i.vars[""] = result
+	return true, err
+}
+
+// dispatchNamedDBFunction binds a `db func`/`db function` registration to its connection.
+func dispatchNamedDBFunction(i *Interp, cmd string, args []string) (bool, error) {
+	if len(args) == 0 || (args[0] != "func" && args[0] != "function") {
+		return false, nil
+	}
+	start := len(i.stmts)
+	if err := i.dbFunction(args); err != nil {
+		return true, err
+	}
+	for idx := start; idx < len(i.stmts); idx++ {
+		i.stmts[idx].Database = cmd
+	}
+	return true, nil
+}
+
+// dispatchNamedDBUpdateHook handles a named connection's update_hook subcommand.
+func dispatchNamedDBUpdateHook(i *Interp, cmd string, args []string) (bool, error) {
+	if len(args) == 0 || args[0] != "update_hook" {
+		return false, nil
+	}
+	return true, i.registerNamedUpdateHook(cmd, args)
+}
+
+// registerNamedUpdateHook records the hook registration and its callback body.
+func (i *Interp) registerNamedUpdateHook(cmd string, args []string) error {
+	if len(args) < 2 {
+		return &UnsupportedCommandError{Cmd: cmd + " update_hook (bare query form)"}
+	}
+	name := strings.TrimSpace(args[1])
+	if name == "" {
+		i.stmts = append(i.stmts, Stmt{Type: "update_hook", Database: cmd, TestName: i.curTest})
+		return nil
+	}
+	procName := strings.TrimPrefix(name, "::")
+	step := Stmt{Type: "update_hook", Database: cmd, TestName: i.curTest, AuthProc: procName}
+	if proc, ok := i.procs[procName]; ok {
+		fillNamedUpdateHookStep(i, &step, proc)
+	}
+	i.trackCallbackVars(step.CallbackVars, step.FunctionBody)
+	i.stmts = append(i.stmts, step)
+	return nil
+}
+
+// fillNamedUpdateHookStep attaches the callback proc and its runtime targets.
+func fillNamedUpdateHookStep(i *Interp, step *Stmt, proc *Proc) {
+	step.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
+	step.FunctionProc = proc.Name
+	step.FunctionBody = proc.Body
+	if i.trackedVars == nil {
+		i.trackedVars = make(map[string]bool)
+	}
+	if i.dynamicVars == nil {
+		i.dynamicVars = make(map[string]bool)
+	}
+	for _, name := range NotifyScriptVarTargets(proc.Body) {
+		i.trackedVars[name] = true
+		i.dynamicVars[name] = true
+	}
+}
+
+// dispatchNamedDBEvalCloseUnlock handles the named-db eval/close/unlock gates.
+func dispatchNamedDBEvalCloseUnlock(i *Interp, cmd string, rawWords []rawWord, args []string, localVars map[string]string) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+	switch args[0] {
+	case "close":
+		i.stmts = append(i.stmts, Stmt{Type: "close_named_db", Database: cmd, TestName: i.curTest})
+		return true, nil
+	case "unlock_notify":
+		i.namedUnlockNotify(cmd, args)
+		return true, nil
+	case "eval":
+		if len(rawWords) > 2 {
+			if err := i.dbEval(rawWords, args, localVars); err != nil {
+				return true, err
+			}
+			if len(i.stmts) > 0 {
+				i.stmts[len(i.stmts)-1].Database = cmd
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// namedUnlockNotify records a named connection's unlock-notify callback.
+func (i *Interp) namedUnlockNotify(cmd string, args []string) {
+	step := Stmt{Type: "unlock_notify", Database: cmd, TestName: i.curTest}
+	if len(args) > 1 {
+		step.CallbackProcs = i.notifyScriptProcs(args[1])
+		step.FunctionScript = args[1]
+		if i.trackedVars == nil {
+			i.trackedVars = make(map[string]bool)
+		}
+		if i.dynamicVars == nil {
+			i.dynamicVars = make(map[string]bool)
+		}
+		for _, name := range NotifyScriptVarTargets(args[1]) {
+			i.trackedVars[name] = true
+			i.dynamicVars[name] = true
+		}
+	}
+	i.stmts = append(i.stmts, step)
+}
+
+// dispatchTestVFSCommand routes a registered testvfs object's method call.
+func dispatchTestVFSCommand(i *Interp, cmd string, args []string) (bool, error) {
+	if !i.testvfsNames[cmd] {
+		return false, nil
+	}
+	if _, ok := testvfsOptionArity(args[0]); ok {
+		return true, commandTestVFSConfig(i, args, cmd)
+	}
+	return false, nil
+}
+
+// dispatchBackupHandleCommand routes a registered backup object's method call.
+func dispatchBackupHandleCommand(i *Interp, cmd string, args []string) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+	if _, ok := i.backupHandles[cmd]; !ok {
+		return false, nil
+	}
+	if _, known := backupHandleArity(args[0]); known {
+		return true, i.backupHandleMethod(cmd, args)
+	}
+	return false, nil
 }
 
 // backupHandleMethod dispatches a sqlite3_backup command object's method

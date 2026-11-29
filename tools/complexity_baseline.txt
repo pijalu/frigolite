@@ -32,7 +32,6 @@ gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocognit	34	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
 gocognit	36	pager	attachWalAtOpen	./internal/pager/pageropen.go
 gocognit	35	pager	(*walWriter).checkpoint	./internal/pager/wal.go
-gocognit	76	tcl	(*Interp).dispatchCommand	./tools/tclconvert/tcl/interp_cmds.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocognit	38	tcl	commandDoSelectTests	./tools/tclconvert/tcl/interp_cmds.go
 gocognit	36	tcl	commandLSort	./tools/tclconvert/tcl/interp_sort.go
@@ -124,7 +123,6 @@ gocyclo	16	vtab	moduleCommandWords	./internal/vtab/tclcmd_callback.go
 gocyclo	16	frigolite	collectStmtReadTables	./stmt.go
 gocyclo	61	main	groupToTestCase	./tools/tclconvert/main.go
 gocyclo	18	main	processTestFile	./tools/tclconvert/main.go
-gocyclo	40	tcl	(*Interp).dispatchCommand	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	(*Interp).rewriteEmbeddedQueryExpr	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	27	tcl	commandDoSelectTests	./tools/tclconvert/tcl/interp_cmds.go
