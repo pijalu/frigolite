@@ -527,255 +527,280 @@ func runtimeVarRef(text string) (string, bool) {
 
 // commandSet implements `set`.
 func commandSet(i *Interp, rawWords []rawWord, args []string, localVars map[string]string) error {
-	queryVar := ""
-	if len(args) >= 2 && len(rawWords) >= 3 && strings.HasPrefix(rawWords[2].Text, "[execsql") && len(i.stmts) > 0 {
-		last := &i.stmts[len(i.stmts)-1]
-		if (last.Type == "exec" || last.Type == "query") && last.TestName == i.curTest && isQueryStmt(firstStatement(last.SQL)) {
-			last.Type = "query_assign"
-			last.Variable = strings.TrimPrefix(args[0], "::")
-			// Tcl's `execsql` returns the whole first row as a list of
-			// columns, unlike `db one` which returns a single value.
-			last.ResultAll = true
-			i.runtimeVars[last.Variable] = last.runtimeID
-			i.dynamicVars[last.Variable] = true
-			queryVar = last.Variable
+	queryVar := i.setFromExecsql(rawWords, args)
+	dbQueryVar, assignedFromQuery := i.setFromDBEval(rawWords, args)
+	if dbQueryVar != "" {
+		queryVar = dbQueryVar
+	}
+	if i.setLoadHex(rawWords, args, localVars) ||
+		i.setRuntimeExpr(rawWords, args, localVars) ||
+		i.setRuntimeCommand(rawWords, args, localVars) {
+		return nil
+	}
+	if fromValue := i.setFromRuntimeValue(args, assignedFromQuery); fromValue != "" {
+		queryVar = fromValue
+	}
+	if i.setFromRuntimeVarRef(rawWords, args, localVars, assignedFromQuery) ||
+		i.setCatchResult(args, localVars) {
+		return nil
+	}
+	if i.setSpecialSetVars(args, localVars, assignedFromQuery) {
+		return nil
+	}
+	return i.finishSet(queryVar, args, localVars, assignedFromQuery)
+}
+
+// setFromExecsql promotes a trailing execsql SELECT into a query_assign step.
+func (i *Interp) setFromExecsql(rawWords []rawWord, args []string) string {
+	if len(args) < 2 || len(rawWords) < 3 || !strings.HasPrefix(rawWords[2].Text, "[execsql") || len(i.stmts) == 0 {
+		return ""
+	}
+	last := &i.stmts[len(i.stmts)-1]
+	if (last.Type != "exec" && last.Type != "query") || last.TestName != i.curTest || !isQueryStmt(firstStatement(last.SQL)) {
+		return ""
+	}
+	last.Type = "query_assign"
+	last.Variable = strings.TrimPrefix(args[0], "::")
+	// Tcl's `execsql` returns the whole first row as a list of columns.
+	last.ResultAll = true
+	i.runtimeVars[last.Variable] = last.runtimeID
+	i.dynamicVars[last.Variable] = true
+	return last.Variable
+}
+
+// setFromDBEval promotes a trailing `db eval`/`db one` SELECT into a
+// query_assign step, reporting whether the value came from a query.
+func (i *Interp) setFromDBEval(rawWords []rawWord, args []string) (string, bool) {
+	inner, ok := dbEvalCommandInner(rawWords)
+	if !ok || len(i.stmts) == 0 {
+		return "", false
+	}
+	last := &i.stmts[len(i.stmts)-1]
+	if os.Getenv("TCLCONV_DBEVAL_DBG") != "" {
+		println("DBEVALCAP var:", strings.TrimPrefix(args[0], "::"), "last:", last.Type, "tn:", last.TestName, "cur:", i.curTest, "isQ:", isQueryStmt(firstStatement(last.SQL)))
+	}
+	if last.TestName != i.curTest || (last.Type != "exec" && last.Type != "query") || !isQueryStmt(firstStatement(last.SQL)) {
+		return "", false
+	}
+	return i.promoteDBEvalAssignment(last, args, inner), true
+}
+
+// dbEvalCommandInner returns the inner text of a `db eval` / `db one` command
+// substitution used as an assignment's value word.
+func dbEvalCommandInner(rawWords []rawWord) (string, bool) {
+	if len(rawWords) < 3 {
+		return "", false
+	}
+	text := strings.TrimSpace(rawWords[2].Text)
+	if !strings.HasPrefix(text, "[") {
+		return "", false
+	}
+	inner := strings.TrimSpace(text[1:])
+	if !strings.HasPrefix(inner, "db eval") && !strings.HasPrefix(inner, "db one") && !strings.HasPrefix(inner, "db onecolumn") {
+		return "", false
+	}
+	return inner, true
+}
+
+// promoteDBEvalAssignment turns the last captured statement into the runtime
+// binding for the assigned variable.
+func (i *Interp) promoteDBEvalAssignment(last *Stmt, args []string, inner string) string {
+	last.Type = "query_assign"
+	last.Variable = strings.TrimPrefix(args[0], "::")
+	// `db eval` yields a flat list of every row's columns; the one-column
+	// forms yield a single value.
+	if strings.HasPrefix(inner, "db eval") {
+		last.ResultFlat = true
+	} else {
+		last.ResultAll = true
+	}
+	i.dynamicVars[last.Variable] = true
+	i.runtimeVars[last.Variable] = last.runtimeID
+	return last.Variable
+}
+
+// setLoadHex defers `set F [loadhex path]` to the harness runtime.
+func (i *Interp) setLoadHex(rawWords []rawWord, args []string, localVars map[string]string) bool {
+	if len(args) < 2 || len(rawWords) < 3 || strings.HasPrefix(args[0], "::") {
+		return false
+	}
+	text := strings.TrimSpace(rawWords[2].Text)
+	if !strings.HasPrefix(text, "[loadhex ") || !strings.HasSuffix(text, "]") {
+		return false
+	}
+	path := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "[loadhex "), "]"))
+	name := strings.TrimPrefix(args[0], "::")
+	i.stmts = append(i.stmts, Stmt{Type: "load_hex_file", SQL: path, Variable: name, TestName: i.curTest})
+	i.setVar(args[0], "$"+name, localVars)
+	i.vars[""] = "$" + name
+	return true
+}
+
+// setRuntimeExpr defers `set X [expr {...}]` when the expression reads
+// runtime-captured values, including embedded query substitutions.
+func (i *Interp) setRuntimeExpr(rawWords []rawWord, args []string, localVars map[string]string) bool {
+	if len(args) < 2 || len(rawWords) < 3 {
+		return false
+	}
+	text := strings.TrimSpace(rawWords[2].Text)
+	if !strings.HasPrefix(text, "[expr") {
+		return false
+	}
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text[len("[expr"):]), "]"))
+	// A backslash-newline continuation separates the braced body from the
+	// [expr head; Tcl treats it as a space. The braces delimit the expression.
+	inner = strings.TrimSpace(strings.ReplaceAll(inner, "\\\n", " "))
+	if len(inner) >= 2 && strings.HasPrefix(inner, "{") && strings.HasSuffix(inner, "}") {
+		inner = strings.TrimSpace(inner[1 : len(inner)-1])
+	}
+	if inner != "" && !i.exprReadsRuntimeVar(inner) {
+		if rewritten, ok := i.rewriteEmbeddedQueryExpr(inner); ok {
+			inner = rewritten
 		}
 	}
-	// `set X [db eval { SELECT ... }]` / `[db one {...}]` assigns the runtime
-	// query result, exactly like the execsql form above (date.test:402 drives
-	// the clock override this way; autoinc.test:775 reads rootpages).
-	assignedFromQuery := false
-	if len(args) >= 2 && len(rawWords) >= 3 && len(i.stmts) > 0 {
-		text := strings.TrimSpace(rawWords[2].Text)
-		if strings.HasPrefix(text, "[") {
-			inner := strings.TrimSpace(text[1:])
-			if strings.HasPrefix(inner, "db eval") || strings.HasPrefix(inner, "db one") || strings.HasPrefix(inner, "db onecolumn") {
-				last := &i.stmts[len(i.stmts)-1]
-				if os.Getenv("TCLCONV_DBEVAL_DBG") != "" {
-					println("DBEVALCAP var:", strings.TrimPrefix(args[0], "::"), "last:", last.Type, "tn:", last.TestName, "cur:", i.curTest, "isQ:", isQueryStmt(firstStatement(last.SQL)))
-				}
-				if last.TestName == i.curTest && (last.Type == "exec" || last.Type == "query") && isQueryStmt(firstStatement(last.SQL)) {
-					last.Type = "query_assign"
-					last.Variable = strings.TrimPrefix(args[0], "::")
-					// `db eval` (without a body script) yields a FLAT list
-					// of every row's columns; `db one`/`db onecolumn` yield
-					// a single value.
-					if strings.HasPrefix(inner, "db eval") {
-						last.ResultFlat = true
-					} else {
-						last.ResultAll = true
-					}
-					i.dynamicVars[last.Variable] = true
-					i.runtimeVars[last.Variable] = last.runtimeID
-					assignedFromQuery = true
-					queryVar = last.Variable
-				}
-			}
-		}
+	if inner == "" || !i.exprReadsRuntimeVar(inner) {
+		return false
 	}
-	// `set F [loadhex test.db]` (func6.test) reads the database FILE into a
-	// hex string the record-verification UDFs compare against. The file's
-	// bytes exist only at run time: record a load_hex_file step and defer F
-	// to the harness's runtime variables.
-	if len(args) >= 2 && len(rawWords) >= 3 && !strings.HasPrefix(args[0], "::") {
-		text := strings.TrimSpace(rawWords[2].Text)
-		if strings.HasPrefix(text, "[loadhex ") && strings.HasSuffix(text, "]") {
-			path := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "[loadhex "), "]"))
-			name := strings.TrimPrefix(args[0], "::")
-			i.stmts = append(i.stmts, Stmt{Type: "load_hex_file", SQL: path, Variable: name, TestName: i.curTest})
-			i.setVar(args[0], "$"+name, localVars)
-			i.vars[""] = "$" + name
-			return nil
-		}
+	name := strings.TrimPrefix(args[0], "::")
+	i.stmts = append(i.stmts, Stmt{
+		Type:     "runtime_expr",
+		SQL:      i.bakeKnownExprVars(inner, localVars),
+		Variable: name,
+		TestName: i.curTest,
+	})
+	i.dynamicVars[name] = true
+	i.setVar(args[0], "$"+name, localVars)
+	i.vars[""] = "$" + name
+	return true
+}
+
+// setRuntimeCommand defers a `set X [command ...]` over callback-written
+// globals (conversion mode only).
+func (i *Interp) setRuntimeCommand(rawWords []rawWord, args []string, localVars map[string]string) bool {
+	if !i.conversionMode || len(args) < 2 || len(rawWords) < 3 {
+		return false
 	}
-	// `set X [expr {...}]` where the expression reads runtime-captured values
-	// (rtree2: `set rc [expr {$t1 eq $t2}]`) cannot be evaluated at
-	// conversion time: capture it as a runtime expression step that also
-	// stores its result in X, so the do_test expectation can be checked
-	// against the value the harness computes.
-	if len(args) >= 2 && len(rawWords) >= 3 {
-		text := strings.TrimSpace(rawWords[2].Text)
-		if strings.HasPrefix(text, "[expr") {
-			inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text[len("[expr"):]), "]"))
-			// A backslash-newline continuation inside the word (func4.test
-			// wraps its probe exprs over two lines) separates the braced
-			// body from the [expr head; Tcl treats it as a space.
-			inner = strings.TrimSpace(strings.ReplaceAll(inner, "\\\n", " "))
-			// The expression is usually a braced word: `expr {$a eq $b}` —
-			// the braces delimit the expression, they are not part of it.
-			if len(inner) >= 2 && strings.HasPrefix(inner, "{") && strings.HasSuffix(inner, "}") {
-				inner = strings.TrimSpace(inner[1 : len(inner)-1])
-			}
-			// The expression may embed a query command substitution instead
-			// of a variable reference (func4.test's floating-point platform
-			// probes: `set highPrecision(3) [expr {[db eval {SELECT
-			// toreal(...);}] eq {{}}}]`): the query ran while the value word
-			// was evaluated and its rows exist only at run time. The
-			// embedded substitution becomes a probe variable the harness
-			// fills from the captured query, so the expression is deferred
-			// against it instead of statically comparing the runtime marker
-			// (which silently answers 0 and records the `if`'s else branch).
-			if inner != "" && !i.exprReadsRuntimeVar(inner) {
-				if rewritten, ok := i.rewriteEmbeddedQueryExpr(inner); ok {
-					inner = rewritten
-				}
-			}
-			if inner != "" && i.exprReadsRuntimeVar(inner) {
-				name := strings.TrimPrefix(args[0], "::")
-				i.stmts = append(i.stmts, Stmt{
-					Type:     "runtime_expr",
-					SQL:      i.bakeKnownExprVars(inner, localVars),
-					Variable: name,
-					TestName: i.curTest,
-				})
-				i.dynamicVars[name] = true
-				i.setVar(args[0], "$"+name, localVars)
-				i.vars[""] = "$" + name
-				return nil
-			}
-		}
+	text := strings.TrimSpace(rawWords[2].Text)
+	if !strings.HasPrefix(text, "[") || !strings.HasSuffix(text, "]") {
+		return false
 	}
-	// `set in [join [array names ::T] ,]` (index9's sqluses) — a runtime
-	// command over callback-written globals: capture it as a runtime_expr
-	// the harness command layer evaluates (evalHarnessRuntimeExpr routes
-	// command heads; unknown commands error loudly).
-	if i.conversionMode && len(args) >= 2 && len(rawWords) >= 3 {
-		text := strings.TrimSpace(rawWords[2].Text)
-		if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
-			inner := strings.TrimSpace(text[1 : len(text)-1])
-			if head := runtimeCommandHead(inner); head != "" {
-				name := strings.TrimPrefix(args[0], "::")
-				i.stmts = append(i.stmts, Stmt{
-					Type:     "runtime_expr",
-					SQL:      inner,
-					Variable: name,
-					TestName: i.curTest,
-				})
-				i.dynamicVars[name] = true
-				i.setVar(args[0], "$"+name, localVars)
-				i.vars[""] = "$" + name
-				return nil
-			}
-		}
+	inner := strings.TrimSpace(text[1 : len(text)-1])
+	if runtimeCommandHead(inner) == "" {
+		return false
 	}
-	// An assignment to a variable that already holds a runtime value must be
-	// a runtime assignment too: the harness has to see the new value, or a
-	// later condition reads a stale one (pager2: `set lowpoint $now` makes
-	// lowpoint runtime, and a later `set lowpoint $x` has to update it).
-	//
-	// A query capture (`set X [db eval {...}]`) is handled above and keeps
-	// priority: the query result is the value.
-	// `set X [some_proc]` where the proc returns a query's rows: the value
-	// is only known at run time. The query becomes the step that fills the
-	// variable, so the harness holds the value the Tcl variable would hold.
-	if len(args) >= 2 && len(rawWords) >= 3 && !assignedFromQuery {
-		if stmt := i.runtimeValueStatement(args[1]); stmt != nil {
-			if stmt.Type == "query" || stmt.Type == "stmt_column_name" {
-				name := strings.TrimPrefix(args[0], "::")
-				switch stmt.Type {
-				case "query":
-					stmt.Type = "query_assign"
-					stmt.Variable = name
-					stmt.ResultAll = true
-					i.runtimeVars[name] = stmt.runtimeID
-				case "stmt_column_name":
-					stmt.AssignVariable = name
-				}
-				i.dynamicVars[name] = true
-				queryVar = name
-			}
-		}
+	name := strings.TrimPrefix(args[0], "::")
+	i.stmts = append(i.stmts, Stmt{Type: "runtime_expr", SQL: inner, Variable: name, TestName: i.curTest})
+	i.dynamicVars[name] = true
+	i.setVar(args[0], "$"+name, localVars)
+	i.vars[""] = "$" + name
+	return true
+}
+
+// setFromRuntimeValue promotes a query/stmt_column_name value into a runtime
+// assignment when its source already holds a runtime value.
+func (i *Interp) setFromRuntimeValue(args []string, assignedFromQuery bool) string {
+	if len(args) < 2 || len(i.stmts) == 0 || assignedFromQuery {
+		return ""
 	}
-	if len(args) >= 2 && len(rawWords) >= 3 && !assignedFromQuery {
-		name := strings.TrimPrefix(args[0], "::")
-		src, isVarRef := runtimeVarRef(rawWords[2].Text)
-		switch {
-		case isVarRef && i.dynamicVars[src]:
-			i.stmts = append(i.stmts, Stmt{
-				Type:     "runtime_expr",
-				SQL:      "$" + src,
-				Variable: name,
-				TestName: i.curTest,
-			})
-			i.dynamicVars[name] = true
-			i.setVar(args[0], "$"+name, localVars)
-			i.vars[""] = "$" + name
-			return nil
-		case i.dynamicVars[name] && !strings.HasPrefix(strings.TrimSpace(rawWords[2].Text), "["):
-			// The new value is known at conversion time (a literal or a
-			// compile-time variable), but the harness must store it so the
-			// runtime variable holds the current value. A command
-			// substitution ("[...]") is NOT such a value: it is a query
-			// capture, handled above.
-			i.stmts = append(i.stmts, Stmt{
-				Type:     "runtime_expr",
-				SQL:      i.bakeKnownExprVars(rawWords[2].Text, localVars),
-				Variable: name,
-				TestName: i.curTest,
-			})
-			i.setVar(args[0], "$"+name, localVars)
-			i.vars[""] = "$" + name
-			return nil
-		}
+	stmt := i.runtimeValueStatement(args[1])
+	if stmt == nil || (stmt.Type != "query" && stmt.Type != "stmt_column_name") {
+		return ""
 	}
-	// `set rc [catch { <sql> }]`: the result code is only known when the
-	// harness runs the statement, so the variable holds a runtime value and
-	// the captured statement stores the code in it.
-	if len(args) >= 2 && args[1] == catchResultPlaceholder {
-		name := strings.TrimPrefix(args[0], "::")
+	name := strings.TrimPrefix(args[0], "::")
+	switch stmt.Type {
+	case "query":
+		stmt.Type = "query_assign"
+		stmt.Variable = name
+		stmt.ResultAll = true
+		i.runtimeVars[name] = stmt.runtimeID
+	case "stmt_column_name":
+		stmt.AssignVariable = name
+	}
+	i.dynamicVars[name] = true
+	return name
+}
+
+// setFromRuntimeVarRef handles assignment from another runtime variable or a
+// known literal into an already-runtime variable.
+func (i *Interp) setFromRuntimeVarRef(rawWords []rawWord, args []string, localVars map[string]string, assignedFromQuery bool) bool {
+	if len(args) < 2 || len(rawWords) < 3 || assignedFromQuery {
+		return false
+	}
+	name := strings.TrimPrefix(args[0], "::")
+	src, isVarRef := runtimeVarRef(rawWords[2].Text)
+	if isVarRef && i.dynamicVars[src] {
+		i.stmts = append(i.stmts, Stmt{Type: "runtime_expr", SQL: "$" + src, Variable: name, TestName: i.curTest})
 		i.dynamicVars[name] = true
-		if len(i.stmts) > 0 {
-			last := &i.stmts[len(i.stmts)-1]
-			last.Variable = name
-			last.CatchResult = true
-		}
 		i.setVar(args[0], "$"+name, localVars)
 		i.vars[""] = "$" + name
-		return nil
+		return true
 	}
-	if len(args) >= 2 && strings.TrimPrefix(args[0], "::") == "sqlite_fts3_enable_parentheses" {
-		// The FTS3 query syntax has two variants: the release build uses
-		// the legacy syntax (no parentheses, OR binds tighter than AND)
-		// and the test build can switch to the parenthesis syntax. The
-		// FTS3 expression tests set the variable, so the harness must
-		// tell the engine which syntax is in force.
+	if i.dynamicVars[name] && !strings.HasPrefix(strings.TrimSpace(rawWords[2].Text), "[") {
+		i.stmts = append(i.stmts, Stmt{
+			Type:     "runtime_expr",
+			SQL:      i.bakeKnownExprVars(rawWords[2].Text, localVars),
+			Variable: name,
+			TestName: i.curTest,
+		})
+		i.setVar(args[0], "$"+name, localVars)
+		i.vars[""] = "$" + name
+		return true
+	}
+	return false
+}
+
+// setCatchResult stores a trailing `catch` result code in the named variable.
+func (i *Interp) setCatchResult(args []string, localVars map[string]string) bool {
+	if len(args) < 2 || args[1] != catchResultPlaceholder {
+		return false
+	}
+	name := strings.TrimPrefix(args[0], "::")
+	i.dynamicVars[name] = true
+	if len(i.stmts) > 0 {
+		last := &i.stmts[len(i.stmts)-1]
+		last.Variable = name
+		last.CatchResult = true
+	}
+	i.setVar(args[0], "$"+name, localVars)
+	i.vars[""] = "$" + name
+	return true
+}
+
+// setSpecialSetVars emits the FTS3-syntax, current-time and echo-module
+// control steps for their reserved variable names. It reports whether the
+// FTS3 form handled the assignment entirely.
+func (i *Interp) setSpecialSetVars(args []string, localVars map[string]string, assignedFromQuery bool) bool {
+	if len(args) < 2 {
+		return false
+	}
+	name := strings.TrimPrefix(args[0], "::")
+	switch name {
+	case "sqlite_fts3_enable_parentheses":
 		i.stmts = append(i.stmts, Stmt{Type: "set_fts3_parens", SQL: args[1], TestName: i.curTest})
 		i.setVar(args[0], args[1], localVars)
-		return nil
-	}
-	if len(args) >= 2 && strings.TrimPrefix(args[0], "::") == "sqlite_current_time" && !assignedFromQuery {
-		i.stmts = append(i.stmts, Stmt{Type: "set_current_time", SQL: args[1], TestName: i.curTest})
-	}
-	if len(args) >= 2 && strings.TrimPrefix(args[0], "::") == "echo_module_ignore_usable" {
+		return true
+	case "sqlite_current_time":
+		if !assignedFromQuery {
+			i.stmts = append(i.stmts, Stmt{Type: "set_current_time", SQL: args[1], TestName: i.curTest})
+		}
+	case "echo_module_ignore_usable":
 		i.stmts = append(i.stmts, Stmt{Type: "echo_ignore_usable", SQL: args[1], TestName: i.curTest})
 	}
+	return false
+}
+
+// finishSet performs the ordinary assignment and records the runtime binding.
+func (i *Interp) finishSet(queryVar string, args []string, localVars map[string]string, assignedFromQuery bool) error {
 	if err := i.cmdSet(args, localVars); err != nil {
 		return err
 	}
 	if queryVar != "" {
-		// The value exists only at run time (query_assign). Store a $name
-		// reference so reads of the variable and expectations built from it
-		// (e_expr-1: `[list [if ... {set a3} {set a2}]]`) defer to the
-		// harness's captured runtime value instead of the empty
-		// capture-time placeholder.
 		placeholder := "$" + queryVar
 		i.setVar(args[0], placeholder, localVars)
 		i.vars[""] = placeholder
 	} else if len(args) >= 2 {
-		// A plain assignment replaces an earlier runtime-assigned value:
-		// the variable holds a known value again, so later reads must use
-		// it instead of the runtime placeholder (e_expr-8.2: the same
-		// variable is assigned from a query in one branch and from a
-		// computed list in the other).
 		delete(i.dynamicVars, strings.TrimPrefix(args[0], "::"))
 	}
-	// A GLOBAL literal assignment (`set ::NAME <literal>`) must reach the
-	// harness's runtime variables: the callback procs read and increment
-	// these globals (e_walhook's `set ::wal_hook_count 0` pre-set before
-	// 1.1.1's runtime_var read — the hook never fired in rollback mode, so
-	// the pre-set is the only writer). Emit a runtime_expr step whose
-	// literal evaluates into the runtime set. Local (non-::) sets stay
-	// conversion-time state.
 	if len(args) >= 2 && strings.HasPrefix(args[0], "::") && !assignedFromQuery {
 		value := strings.TrimSpace(args[1])
 		if value != "" && !strings.ContainsAny(value, "$[]\"{") {
