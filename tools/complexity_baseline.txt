@@ -28,7 +28,6 @@ gocyclo	20	execdml	(*DMLExecutor).planOrIndexScan	./internal/execdml/or.go
 gocyclo	17	execdml	(*DMLExecutor).wrSeekRowByPK	./internal/execdml/wr_index_tail.go
 gocyclo	16	execexpr	atoi64Prefix	./internal/execexpr/expression_inlist.go
 gocyclo	16	execexpr	(*Evaluator).evalBinaryOp	./internal/execexpr/expression_rowvalue.go
-gocyclo	22	execquery	(*SelectEngine).bestIndexForRowCount	./internal/execquery/bestindex.go
 gocyclo	19	execquery	scanSpanIdentStart	./internal/execquery/select_colname_modes.go
 gocyclo	19	execquery	(*SelectEngine).execRealTableSelect	./internal/execquery/select_exec.go
 gocyclo	21	execquery	ForEachExprChild	./internal/execquery/select_expr.go

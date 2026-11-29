@@ -34,50 +34,60 @@ func (e *SelectEngine) bestIndexForQuery(tableName string, where sql.Expr, estim
 // formatConditions' strings.Builder/Sprintf/error chain), so on that path the
 // second return value is the empty string.
 func (e *SelectEngine) bestIndexForRowCount(tableName string, where sql.Expr, estimate *float64, rowCount int64, wantConditions bool) (string, string, error) {
-	// Collect all column references with their operators — from the
-	// statement-shape memo when the shape is cacheable (whereref_cache.go:
-	// the resolutions are replayed, the constants re-read from the current
-	// literal leaves), else with the uncached walk.
+	refs, sk, cached := e.bestIndexCollectFilteredRefs(where, tableName)
+	if len(refs) == 0 {
+		return "", "", nil
+	}
+	refs = e.bestIndexSeekRefs(refs, tableName, sk, cached)
+	if len(refs) == 0 {
+		return "", "", nil
+	}
+	bestName, bestEst, err := e.bestIndexScoreRefs(refs, tableName, rowCount, *estimate)
+	if err != nil {
+		return "", "", err
+	}
+	var bestRefs []indexedRef
+	if bestName != "" && wantConditions {
+		bestRefs = e.refsForBestIndex(refs, where, tableName, bestName)
+	}
+	*estimate = bestEst
+	return bestName, formatConditions(bestRefs), nil
+}
+
+// bestIndexCollectFilteredRefs collects WHERE refs from the statement-shape
+// memo (or the uncached walk) and drops refs that cannot use unordered
+// indexes except for equality seeks.
+func (e *SelectEngine) bestIndexCollectFilteredRefs(where sql.Expr, tableName string) ([]indexedRef, *whererefSkeleton, bool) {
 	refs, sk, cached := e.whererefCollect(where, tableName)
 	if !cached {
 		refs = collectIndexedRefs(where, tableName, e)
 	}
-	if len(refs) > 0 {
-		eligible := refs[:0]
-		for _, ref := range refs {
-			if isEqualitySeekOp(ref.op) || !e.indexIsUnordered(ref.indexName) {
-				eligible = append(eligible, ref)
-			}
+	if len(refs) == 0 {
+		return refs, sk, cached
+	}
+	eligible := refs[:0]
+	for _, ref := range refs {
+		if isEqualitySeekOp(ref.op) || !e.indexIsUnordered(ref.indexName) {
+			eligible = append(eligible, ref)
 		}
-		refs = eligible
 	}
-	if len(refs) == 0 {
-		return "", "", nil
-	}
-	// where.c builds an index seek from the index's LEADING columns only:
-	// whereScanInit scans WHERE terms for index column nEq, equality terms
-	// extend the prefix (the recursive nEq++ call), and one range term at the
-	// next position ends it. A constraint on a column with an unconstrained
-	// leading prefix cannot drive the index at all — index-14.3 "WHERE b=''"
-	// over index t6i1(a,b) plans "SCAN t6", not a "(b=?)"-driven SEARCH
-	// (skip-scan needs stat1 evidence; skipscan.go owns that path).
-	//
-	// The all-plain memoized shape with nothing dropped already carries the
-	// recorded outcome's input list — replay the recorded order instead of
-	// re-running the filter (whose per-group index-columns walk the memo
-	// exists to skip).
+	return eligible, sk, cached
+}
+
+// bestIndexSeekRefs applies the leading-prefix seek rule. A fully replayed
+// memoized shape carries the recorded order; other shapes re-run the filter.
+func (e *SelectEngine) bestIndexSeekRefs(refs []indexedRef, tableName string, sk *whererefSkeleton, cached bool) []indexedRef {
 	if cached && sk.likeFree && len(refs) == sk.refCount {
-		refs = whererefSeekOrdered(refs, sk)
-	} else {
-		refs = e.seekableRefs(refs, tableName)
+		return whererefSeekOrdered(refs, sk)
 	}
-	if len(refs) == 0 {
-		return "", "", nil
-	}
-	// Pick the one with the lowest estimate
+	return e.seekableRefs(refs, tableName)
+}
+
+// bestIndexScoreRefs picks the lowest-estimate index, applying stat1 equality
+// selectivity, stat4 range selectivity and the schema tie-break on equal costs.
+func (e *SelectEngine) bestIndexScoreRefs(refs []indexedRef, tableName string, rowCount int64, initial float64) (string, float64, error) {
 	bestName := ""
-	bestEst := *estimate
-	var bestRefs []indexedRef // all refs matching the best index
+	bestEst := initial
 	for _, ref := range refs {
 		if ref.op == "=" || ref.op == "==" {
 			if selectivity, ok := e.stat1EqualitySelectivity(ref); ok {
@@ -85,7 +95,7 @@ func (e *SelectEngine) bestIndexForRowCount(tableName string, where sql.Expr, es
 			}
 		}
 		if selectivity, ok, err := e.stat4RangeSelectivity(ref, refs, tableName); err != nil {
-			return "", "", err
+			return "", bestEst, err
 		} else if ok {
 			ref.selectivity = selectivity
 		}
@@ -97,11 +107,7 @@ func (e *SelectEngine) bestIndexForRowCount(tableName string, where sql.Expr, es
 			bestName = e.tiebreakIndex(refs, bestName, ref.indexName)
 		}
 	}
-	if bestName != "" && wantConditions {
-		bestRefs = e.refsForBestIndex(refs, where, tableName, bestName)
-	}
-	*estimate = bestEst
-	return bestName, formatConditions(bestRefs), nil
+	return bestName, bestEst, nil
 }
 
 // seekableRefs filters refs to those that can drive an index seek under the
