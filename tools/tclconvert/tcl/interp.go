@@ -1752,79 +1752,96 @@ func (i *Interp) runtimeListValues(words []rawWord, localVars map[string]string)
 	values := make([]string, 0, len(words))
 	runtime := false
 	for _, w := range words {
-		text := w.Text
-		// A `[string length $name]` element derives its value from a
-		// runtime variable (memdb.test's signature list): emit the derived
-		// reference the harness's expansion resolves as the runtime length.
-		if !w.Braced && strings.HasPrefix(text, "[string length ") && strings.HasSuffix(text, "]") {
-			inner := strings.TrimSpace(text[len("[string length ") : len(text)-1])
-			if _, name, ok := tclRuntimeRef(inner); ok && i.dynamicVars[name] {
-				values = append(values, "$__strlen("+name+")")
-				runtime = true
-				continue
-			}
+		if value, ok := i.runtimeListElement(w); ok {
+			values = append(values, value)
+			runtime = true
+			continue
 		}
-		// A `list [vfs_set_readmark db main N] ...` element (walvfs-5.3's
-		// mark probe): the marks exist only at run time — emit the
-		// set_readmark steps in order and reference each one's collected
-		// value.
-		if !w.Braced && strings.HasPrefix(text, "[vfs_set_readmark ") && strings.HasSuffix(text, "]") {
-			fields := strings.Fields(text[1 : len(text)-1])
-			if len(fields) >= 4 {
-				collect := fmt.Sprintf("readmark_%d", i.readmarkSeq)
-				i.readmarkSeq++
-				stmt := Stmt{Type: "set_readmark", Database: fields[1], SQL: fields[3], Variable: collect, TestName: i.curTest}
-				if len(fields) >= 5 {
-					stmt.WriteValue = fields[4]
-				}
-				i.stmts = append(i.stmts, stmt)
-				values = append(values, "$"+collect)
-				runtime = true
-				continue
-			}
-		}
-		// A `[catch { BODY } varname]` element (walvfs-5.5/5.6's
-		// `list [catch { execsql ... } msg] $msg`): the catch's rc is a
-		// runtime fact the harness records on the already-emitted catch
-		// step — reference the variable that step actually carries. A
-		// NESTED wrapper (`set rc [catch { uplevel ... } msg]` inside the
-		// called proc — e_walckpt's wal_checkpoint_v2 wrapper) stamps its
-		// own named rc over the anonymous one, so the last catch-result
-		// carrier's Variable wins; a plain element catch keeps the
-		// deterministic __catchrc_<varname> stamp. The body is a braced
-		// word, so the varname is whatever follows the body's closing
-		// delimiter, not a whitespace field.
-		if !w.Braced && strings.HasPrefix(text, "[catch ") && strings.HasSuffix(text, "]") {
-			if varname, ok := catchElementVarname(text); ok {
-				rcRef := "$__catchrc_" + varname
-				for idx := len(i.stmts) - 1; idx >= 0; idx-- {
-					st := i.stmts[idx]
-					if st.CatchResult && st.Variable != "" {
-						rcRef = "$" + st.Variable
-						break
-					}
-					if st.TestName != i.curTest {
-						break // a different test's steps: stop scanning
-					}
-				}
-				values = append(values, rcRef)
-				runtime = true
-				continue
-			}
-		}
-		if !w.Braced {
-			if name, ok := runtimeVarRef(text); ok && i.dynamicVars[name] {
-				values = append(values, "$"+name)
-				runtime = true
-				continue
-			}
-		}
-		values = append(values, i.bakeKnownExprVars(text, localVars))
+		values = append(values, i.bakeKnownExprVars(w.Text, localVars))
 	}
 	if !runtime {
 		return nil, false
 	}
 	return values, true
+}
+
+// runtimeListElement renders one runtime-valued list element.
+func (i *Interp) runtimeListElement(w rawWord) (string, bool) {
+	if value, ok := i.runtimeStringLengthElement(w); ok {
+		return value, true
+	}
+	if value, ok := i.runtimeReadmarkElement(w); ok {
+		return value, true
+	}
+	if value, ok := i.runtimeCatchElement(w); ok {
+		return value, true
+	}
+	return i.runtimeVarElement(w)
+}
+
+// runtimeStringLengthElement derives a length from a dynamic variable.
+func (i *Interp) runtimeStringLengthElement(w rawWord) (string, bool) {
+	if w.Braced || !strings.HasPrefix(w.Text, "[string length ") || !strings.HasSuffix(w.Text, "]") {
+		return "", false
+	}
+	inner := strings.TrimSpace(w.Text[len("[string length ") : len(w.Text)-1])
+	if _, name, ok := tclRuntimeRef(inner); ok && i.dynamicVars[name] {
+		return "$__strlen(" + name + ")", true
+	}
+	return "", false
+}
+
+// runtimeReadmarkElement emits a runtime readmark probe and references its value.
+func (i *Interp) runtimeReadmarkElement(w rawWord) (string, bool) {
+	if w.Braced || !strings.HasPrefix(w.Text, "[vfs_set_readmark ") || !strings.HasSuffix(w.Text, "]") {
+		return "", false
+	}
+	fields := strings.Fields(w.Text[1 : len(w.Text)-1])
+	if len(fields) < 4 {
+		return "", false
+	}
+	collect := fmt.Sprintf("readmark_%d", i.readmarkSeq)
+	i.readmarkSeq++
+	stmt := Stmt{Type: "set_readmark", Database: fields[1], SQL: fields[3], Variable: collect, TestName: i.curTest}
+	if len(fields) >= 5 {
+		stmt.WriteValue = fields[4]
+	}
+	i.stmts = append(i.stmts, stmt)
+	return "$" + collect, true
+}
+
+// runtimeCatchElement references the catch-result carrier of a nested wrapper.
+func (i *Interp) runtimeCatchElement(w rawWord) (string, bool) {
+	if w.Braced || !strings.HasPrefix(w.Text, "[catch ") || !strings.HasSuffix(w.Text, "]") {
+		return "", false
+	}
+	varname, ok := catchElementVarname(w.Text)
+	if !ok {
+		return "", false
+	}
+	rcRef := "$__catchrc_" + varname
+	for idx := len(i.stmts) - 1; idx >= 0; idx-- {
+		st := i.stmts[idx]
+		if st.CatchResult && st.Variable != "" {
+			rcRef = "$" + st.Variable
+			break
+		}
+		if st.TestName != i.curTest {
+			break // a different test's steps: stop scanning
+		}
+	}
+	return rcRef, true
+}
+
+// runtimeVarElement references a dynamic variable used directly as a list element.
+func (i *Interp) runtimeVarElement(w rawWord) (string, bool) {
+	if w.Braced {
+		return "", false
+	}
+	if name, ok := runtimeVarRef(w.Text); ok && i.dynamicVars[name] {
+		return "$" + name, true
+	}
+	return "", false
 }
 
 // catchElementVarname extracts the message-variable name of a bracketed

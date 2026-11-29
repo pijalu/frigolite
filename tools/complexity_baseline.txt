@@ -29,7 +29,6 @@ gocognit	45	tcl	(*Interp).bindSQLParams	./tools/tclconvert/tcl/interp_sql.go
 gocognit	34	tcl	(*Interp).stmtCollectWhileShape	./tools/tclconvert/tcl/interp_stmt.go
 gocognit	34	tcl	ScriptVarReads	./tools/tclconvert/tcl/interp_stmt.go
 gocognit	39	tcl	tclIsWellFormedList	./tools/tclconvert/tcl/interp_string.go
-gocognit	46	tcl	(*Interp).runtimeListValues	./tools/tclconvert/tcl/interp.go
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	23	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_index_balance_cascade.go
 gocyclo	22	btree	(*BTree).balanceIndexInteriorSplit	./internal/btree/btree_index_balance_interior.go
@@ -120,4 +119,3 @@ gocyclo	16	tcl	tclStringMatch	./tools/tclconvert/tcl/interp_string.go
 gocyclo	22	tcl	(*Interp).callProc	./tools/tclconvert/tcl/interp.go
 gocyclo	16	tcl	(*Interp).cmdSet	./tools/tclconvert/tcl/interp.go
 gocyclo	16	tcl	(*Interp).emitRuntimeLoop	./tools/tclconvert/tcl/interp.go
-gocyclo	24	tcl	(*Interp).runtimeListValues	./tools/tclconvert/tcl/interp.go
