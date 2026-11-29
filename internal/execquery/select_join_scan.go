@@ -192,9 +192,23 @@ func (e *SelectEngine) joinBaseWalkCandidate(s *sql.SelectStmt, where sql.Expr, 
 	if terms == nil {
 		return "", false
 	}
-	// The base loop's usable pool: the FROM-only conjuncts (where.c's
-	// prereqRight ⊆ ready with nothing positioned — a conjunct referencing
-	// another operand is never usable at loop 0).
+	pool := e.joinBaseWalkPool(where, ops)
+	indexes, err := e.ctx.Schema().FindIndexesForTable(tableEntry.Name)
+	if err != nil {
+		return "", false
+	}
+	for _, entry := range indexes {
+		if token, ok := e.joinBaseWalkIndexCandidate(entry, tableEntry, ops, terms, pool); ok {
+			return token, true
+		}
+	}
+	return "", false
+}
+
+// joinBaseWalkPool collects the FROM-only conjuncts usable at loop 0 (where.c's
+// prereqRight ⊆ ready with nothing positioned): a conjunct referencing another
+// operand can never be used by the base loop.
+func (e *SelectEngine) joinBaseWalkPool(where sql.Expr, ops []joinDeliveryOperand) []joinPoolEntry {
 	pool := make([]joinPoolEntry, 0, 4)
 	for _, conj := range splitAnd(where) {
 		refs, ok := e.joinExprOperandUsage(conj, ops)
@@ -204,37 +218,39 @@ func (e *SelectEngine) joinBaseWalkCandidate(s *sql.SelectStmt, where sql.Expr, 
 		}
 		pool = append(pool, joinPoolEntry{expr: conj, refs: refs})
 	}
-	indexes, err := e.ctx.Schema().FindIndexesForTable(tableEntry.Name)
-	if err != nil {
+	return pool
+}
+
+// joinBaseWalkIndexCandidate tests one index as the base delivery walk: it
+// copies the ORDER BY terms, runs the equality pre-pass and column walk, then
+// reports the index when the base operand's terms are all satisfied without a
+// backward walk.
+func (e *SelectEngine) joinBaseWalkIndexCandidate(entry *schema.Entry, tableEntry *schema.Entry, ops []joinDeliveryOperand, terms []joinOrderTerm, pool []joinPoolEntry) (string, bool) {
+	if len(e.indexColumns(entry.Name)) == 0 || indexHasPartialPredicate(entry) {
 		return "", false
 	}
-	for _, entry := range indexes {
-		if len(e.indexColumns(entry.Name)) == 0 || indexHasPartialPredicate(entry) {
-			continue
-		}
-		testTerms := make([]joinOrderTerm, len(terms))
-		copy(testTerms, terms)
-		loop := joinDeliveryLoop{operand: 0, token: strings.ToLower(ops[0].tokens[0]),
-			real: tableEntry.Name, kind: loopIndex, idx: entry.Name,
-			withoutRowid: e.operandIsWithoutRowid(tableEntry.Name)}
-		st := &joinWalkState{obDone: len(testTerms), isOrderDistinct: true,
-			orderDistinctMask: make([]bool, len(ops)), ready: make([]bool, len(ops))}
-		e.joinEqPrePass(&loop, testTerms, pool, st, ops)
-		e.joinWalkLoopColumns(&loop, testTerms, st)
-		if st.isOrderDistinct {
-			st.orderDistinctMask[0] = true
-			for k := range testTerms {
-				if !testTerms[k].sat && testTerms[k].operand == 0 &&
-					joinUsageSubset(testTerms[k].usage, st.orderDistinctMask) {
-					testTerms[k].sat = true
-				}
+	testTerms := make([]joinOrderTerm, len(terms))
+	copy(testTerms, terms)
+	loop := joinDeliveryLoop{operand: 0, token: strings.ToLower(ops[0].tokens[0]),
+		real: tableEntry.Name, kind: loopIndex, idx: entry.Name,
+		withoutRowid: e.operandIsWithoutRowid(tableEntry.Name)}
+	st := &joinWalkState{obDone: len(testTerms), isOrderDistinct: true,
+		orderDistinctMask: make([]bool, len(ops)), ready: make([]bool, len(ops))}
+	e.joinEqPrePass(&loop, testTerms, pool, st, ops)
+	e.joinWalkLoopColumns(&loop, testTerms, st)
+	if st.isOrderDistinct {
+		st.orderDistinctMask[0] = true
+		for k := range testTerms {
+			if !testTerms[k].sat && testTerms[k].operand == 0 &&
+				joinUsageSubset(testTerms[k].usage, st.orderDistinctMask) {
+				testTerms[k].sat = true
 			}
 		}
-		if !loop.backward && joinTermsOfOperandSatisfied(testTerms, 0) {
-			return entry.Name, true
-		}
 	}
-	return "", false
+	if loop.backward || !joinTermsOfOperandSatisfied(testTerms, 0) {
+		return "", false
+	}
+	return entry.Name, true
 }
 
 // countIndexEntries walks the run's index b-tree once to count its entries
