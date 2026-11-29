@@ -3263,3 +3263,33 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
     separate fast workflow and put only sharded long jobs in the slow one; the
     long aggregate gate must wait for the fast run with the same commit SHA via
     the Actions API so green long still implies every quick gate passed.
+
+## Complexity-debt ratchet campaign (2026-11)
+
+- Two gates, different thresholds: `tools/check_complexity_debt.sh` ratchets at
+  gocyclo >15 / gocognit >30 and fails only NEW or WORSE entries; the strict
+  `tools/quality_gate.sh` (and `make quality`) fails at gocyclo >12 /
+  gocognit >15 plus any non-test file over 1000 lines. A refactor must clear
+  BOTH: check the ratchet AND compare strict violation sets by FUNCTION NAME
+  (not line number — extraction shifts lines) against a detached HEAD worktree.
+  Zero NEW strict findings is the acceptance bar; pre-existing strict findings
+  in a touched legacy file are deferred to final campaign closure.
+- `FRIGOLITE_UPDATE_COMPLEXITY_BASELINE=1 tools/check_complexity_debt.sh`
+  regenerates the ratchet baseline. Do this only after tests pass; the script
+  prints `REMOVED (baseline may need refresh)` for functions now under
+  threshold, and refresh also drops unrelated stale entries.
+- Compare behavior by FAILURE-NAME SETS against HEAD, never counts. Full
+  `go test -run '^TestSQLiteSuite$' .` exceeds a 300s tool timeout locally;
+  use `FRIGOLITE_TEST=<family-prefix>` (substring) for the families the
+  refactor touches (join, select, where, with, orderby, analyze). A `-run`
+  regex like `TestSQLiteSuite/or` matches unrelated families (`fordelete`,
+  `normalize`) because go test matches substrings; use the env filter and
+  diff full failure-name sets against the same command in a HEAD worktree.
+- `edit` with `replace_lines` accepts a line range that can end MID-function
+  and leave a stray tail; after large range replacements, read the tail and
+  compile before measuring complexity. The tool also sporadically rejects a
+  long string replace with "Empty 'new_string'"; using `replace_lines` with
+  explicit start/end lines avoids that failure mode.
+- Multi-return helpers: name return variables by MEANING, not position
+  (`res, exhausted` not `stop, result`) — swapping a `*Result` and `bool`
+  produced compile errors that complexity checks alone would not catch.
