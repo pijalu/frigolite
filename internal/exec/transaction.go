@@ -228,73 +228,91 @@ func (e *Engine) releaseTransactionLocks() {
 // pager that never produces a rollback journal file, so it does NOT count
 // (vdbeaux.c's needXcommit/nTrans split).
 func (e *Engine) commitFlushAllPagers() *Result {
+	if e.countSuperJournalTransactions() > 1 {
+		super, res := e.createCommitSuperJournal()
+		if res != nil {
+			return res
+		}
+		if res := e.flushAllPagers(super); res != nil {
+			return res
+		}
+		return e.finalizeSuperJournalCommit(super)
+	}
+	return e.flushAllPagers("")
+}
+
+// countSuperJournalTransactions counts databases needing a multi-file commit.
+func (e *Engine) countSuperJournalTransactions() int {
 	nTrans := 0
 	for _, dbCtx := range e.dbList {
 		if dbCtx == nil || dbCtx.Pager == nil || dbCtx.Pager.IsMemory() || !dbCtx.Pager.HasDirtyPages() {
 			continue
 		}
 		if lvl, ok := e.settings.synchronousLevels[strings.ToUpper(dbCtx.Name)]; ok && lvl == 1 {
-			// PRAGMA synchronous=OFF on this database (safety_level
-			// PAGER_SYNCHRONOUS_OFF): the pager's own durability is the
-			// caller's problem — vdbeaux.c does not count it toward nTrans.
+			// PRAGMA synchronous=OFF: the pager's durability is the
+			// caller's problem — vdbeaux.c does not count it.
 			continue
 		}
 		if dbCtx.Pager.SuperJournalGate() {
 			nTrans++
 		}
 	}
-	super := ""
-	if nTrans > 1 {
-		mainPath := ""
-		if main := e.GetDB("main"); main != nil && main.Pager != nil {
-			mainPath = main.Pager.Path()
-		}
-		if mainPath != "" && mainPath != ":memory:" {
-			var err error
-			super, err = createSuperJournal(e, mainPath)
-			if err != nil {
-				e.rollbackOpenTx()
-				return &Result{Error: err}
-			}
-		}
+	return nTrans
+}
+
+// createCommitSuperJournal writes the super-journal when one is needed.
+func (e *Engine) createCommitSuperJournal() (string, *Result) {
+	mainPath := ""
+	if main := e.GetDB("main"); main != nil && main.Pager != nil {
+		mainPath = main.Pager.Path()
 	}
+	if mainPath == "" || mainPath == ":memory:" {
+		return "", nil
+	}
+	super, err := createSuperJournal(e, mainPath)
+	if err != nil {
+		e.rollbackOpenTx()
+		return "", &Result{Error: err}
+	}
+	return super, nil
+}
+
+// flushAllPagers commits phase one on every database, rolling back on failure.
+func (e *Engine) flushAllPagers(super string) *Result {
 	for _, dbCtx := range e.dbList {
-		if dbCtx != nil && dbCtx.Pager != nil {
-			if err := dbCtx.Pager.FlushWithContext(super); err != nil {
-				// sqlite3PagerCommitPhaseOne failure aborts the
-				// transaction: the pager rolls back to its BEGIN state
-				// (vdbe.c abort path). Without the rollback the flushed
-				// header/pages would lead the rolled-back file state.
-				// rollbackOpenTx (not execRollback): the commit teardown
-				// already cleared inTransaction, and vdbeaux.c's abort path
-				// rolls back regardless (pager1-11.2's lockout IOERR). C
-				// deliberately does NOT delete the super-journal here (the
-				// pointer may already be in a journal).
-				e.rollbackOpenTx()
-				return &Result{Error: err}
-			}
+		if dbCtx == nil || dbCtx.Pager == nil {
+			continue
 		}
-	}
-	if super != "" {
-		// The commit point: delete the super-journal (vdbeaux.c
-		// sqlite3OsDelete(pVfs, zSuper, 1)). The xDelete event routes through
-		// the main pager's fixture VFS first — pager1-4.4.x's
-		// copy_on_mj_delete faultsim_save and ::mj_delete_cnt fire HERE,
-		// while every journal still exists and carries its pointer.
-		if main := e.GetDB("main"); main != nil && main.Pager != nil {
-			main.Pager.FireJournalFileOpEvent("xDelete", super)
-		}
-		if err := os.Remove(super); err != nil && !os.IsNotExist(err) {
+		if err := dbCtx.Pager.FlushWithContext(super); err != nil {
+			// sqlite3PagerCommitPhaseOne failure aborts the transaction:
+			// rollbackOpenTx (not execRollback) because the teardown has
+			// already cleared inTransaction. C deliberately leaves the
+			// super-journal here (its pointer may already be in a journal).
 			e.rollbackOpenTx()
 			return &Result{Error: err}
 		}
-		// CommitPhaseTwo per database: the journals are stale now — finalize
-		// them (DELETE unlink / TRUNCATE zero / PERSIST 0-truncate).
-		for _, dbCtx := range e.dbList {
-			if dbCtx != nil && dbCtx.Pager != nil && !dbCtx.Pager.IsMemory() && dbCtx.Pager.HasJournalled() {
-				if err := dbCtx.Pager.FinalizeJournal(); err != nil {
-					return &Result{Error: err}
-				}
+	}
+	return nil
+}
+
+// finalizeSuperJournalCommit deletes the super-journal and finalizes journals.
+func (e *Engine) finalizeSuperJournalCommit(super string) *Result {
+	if super == "" {
+		return nil
+	}
+	if main := e.GetDB("main"); main != nil && main.Pager != nil {
+		main.Pager.FireJournalFileOpEvent("xDelete", super)
+	}
+	if err := os.Remove(super); err != nil && !os.IsNotExist(err) {
+		e.rollbackOpenTx()
+		return &Result{Error: err}
+	}
+	// CommitPhaseTwo per database: the journals are stale now — finalize
+	// them (DELETE unlink / TRUNCATE zero / PERSIST 0-truncate).
+	for _, dbCtx := range e.dbList {
+		if dbCtx != nil && dbCtx.Pager != nil && !dbCtx.Pager.IsMemory() && dbCtx.Pager.HasJournalled() {
+			if err := dbCtx.Pager.FinalizeJournal(); err != nil {
+				return &Result{Error: err}
 			}
 		}
 	}

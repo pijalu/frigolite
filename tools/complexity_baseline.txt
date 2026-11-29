@@ -2,7 +2,6 @@ gocognit	40	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_in
 gocognit	42	btree	packIndexBalance	./internal/btree/btree_index_balance_pack.go
 gocognit	37	exec	(*Engine).WalCheckpoint	./internal/exec/pragma_state.go
 gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
-gocognit	43	exec	(*Engine).commitFlushAllPagers	./internal/exec/transaction.go
 gocognit	40	execconstraint	(*ConstraintEnforcer).authFKActions	./internal/execconstraint/auth_events.go
 gocognit	40	execconstraint	(*ConstraintEnforcer).authFKCheckPass	./internal/execconstraint/auth_events.go
 gocognit	33	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
@@ -42,7 +41,6 @@ gocyclo	19	exec	(*Engine).lockingModeSetAll	./internal/exec/pragma_state.go
 gocyclo	18	exec	(*Engine).lockingModeSetOne	./internal/exec/pragma_state.go
 gocyclo	25	exec	(*Engine).WalCheckpoint	./internal/exec/pragma_state.go
 gocyclo	17	exec	(*Engine).materializePragmaStats	./internal/exec/pragma_table.go
-gocyclo	30	exec	(*Engine).commitFlushAllPagers	./internal/exec/transaction.go
 gocyclo	18	execconstraint	(*ConstraintEnforcer).authFKActions	./internal/execconstraint/auth_events.go
 gocyclo	24	execconstraint	(*ConstraintEnforcer).authFKCheckPass	./internal/execconstraint/auth_events.go
 gocyclo	22	execddl	(*DDLExecutor).execAlterTableAlter	./internal/execddl/alter_modify.go
