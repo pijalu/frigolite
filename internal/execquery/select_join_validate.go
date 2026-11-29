@@ -424,61 +424,103 @@ func collectSubqueryOnCols(sub *sql.SelectStmt, cols map[string]bool) {
 // checking USING/NATURAL ambiguity, and validating that ON clauses only
 // reference tables joined so far.
 func (v *joinOnValidator) validateJoins() error {
-	for joinIndex, join := range v.s.Joins {
-		tn := joinTableName(join)
-		// A NATURAL join must not carry an explicit ON or USING clause.
-		if isNaturalJoinType(join.JoinType) && (join.On != nil || len(join.Using) > 0) {
-			return fmt.Errorf("a NATURAL join may not have an ON or USING clause")
+	for joinIndex := range v.s.Joins {
+		if err := v.validateOneJoin(joinIndex); err != nil {
+			return err
 		}
-		if join.Table.JoinGroup && (len(join.Using) > 0 || isNaturalJoinType(join.JoinType)) {
-			rightNames := v.engine.joinGroupColumnNames(join.Table.Subquery)
-			counts := make(map[string]int, len(rightNames))
-			for _, name := range rightNames {
+	}
+	return nil
+}
+
+// validateOneJoin registers one join's table availability, checks its USING/
+// NATURAL ambiguity and validates that its ON clause only references tables
+// available at that point.
+func (v *joinOnValidator) validateOneJoin(joinIndex int) error {
+	join := v.s.Joins[joinIndex]
+	tn := joinTableName(join)
+	if err := validateNaturalJoinClause(join); err != nil {
+		return err
+	}
+	if join.Table.JoinGroup && (len(join.Using) > 0 || isNaturalJoinType(join.JoinType)) {
+		if err := v.validateJoinGroupAmbiguity(join); err != nil {
+			return err
+		}
+	}
+	if join.Table.ParenthesizedCommaGroupSize > 1 && len(join.Using) > 0 {
+		if err := v.validateParenCommaGroupAmbiguity(joinIndex); err != nil {
+			return err
+		}
+	}
+	if err := v.validateUsingColumnsExist(join); err != nil {
+		return err
+	}
+	v.registerJoinAvailability(join, tn)
+	if err := v.engine.checkUsingAmbiguity(v.s, join, tn, v.leftTables, v.hasRightOrFull); err != nil {
+		return err
+	}
+	v.trackLeftTables(join, tn)
+	return v.validateOnForJoin(join)
+}
+
+// validateNaturalJoinClause rejects an explicit ON/USING on a NATURAL join.
+func validateNaturalJoinClause(join sql.JoinClause) error {
+	if isNaturalJoinType(join.JoinType) && (join.On != nil || len(join.Using) > 0) {
+		return fmt.Errorf("a NATURAL join may not have an ON or USING clause")
+	}
+	return nil
+}
+
+// validateUsingColumnsExist rejects a USING column absent from one operand.
+func (v *joinOnValidator) validateUsingColumnsExist(join sql.JoinClause) error {
+	if len(join.Using) == 0 {
+		return nil
+	}
+	if bad := v.engine.checkUsingColumnsExist(join, v.leftTables); bad != "" {
+		return fmt.Errorf("cannot join using column %s - column not present in both tables", bad)
+	}
+	return nil
+}
+
+// validateJoinGroupAmbiguity detects duplicate column names across a join
+// group's USING/NATURAL operands.
+func (v *joinOnValidator) validateJoinGroupAmbiguity(join sql.JoinClause) error {
+	rightNames := v.engine.joinGroupColumnNames(join.Table.Subquery)
+	counts := make(map[string]int, len(rightNames))
+	for _, name := range rightNames {
+		counts[strings.ToLower(name)]++
+	}
+	for _, name := range join.Using {
+		if counts[strings.ToLower(name)] > 1 {
+			return fmt.Errorf("ambiguous column name: %s", name)
+		}
+	}
+	if isNaturalJoinType(join.JoinType) {
+		for name, count := range counts {
+			if count > 1 && countTablesWithCol(v.leftTables, name) > 0 {
+				return fmt.Errorf("ambiguous column name: %s", name)
+			}
+		}
+	}
+	return nil
+}
+
+// validateParenCommaGroupAmbiguity detects duplicate USING columns across the
+// parenthesized comma-group members starting at joinIndex.
+func (v *joinOnValidator) validateParenCommaGroupAmbiguity(joinIndex int) error {
+	join := v.s.Joins[joinIndex]
+	counts := map[string]int{}
+	end := joinIndex + join.Table.ParenthesizedCommaGroupSize - 1
+	for member := joinIndex; member <= end && member < len(v.s.Joins); member++ {
+		names, err := v.engine.tableColumnNames(v.s.Joins[member].Table.Name)
+		if err == nil {
+			for _, name := range names {
 				counts[strings.ToLower(name)]++
 			}
-			for _, name := range join.Using {
-				if counts[strings.ToLower(name)] > 1 {
-					return fmt.Errorf("ambiguous column name: %s", name)
-				}
-			}
-			if isNaturalJoinType(join.JoinType) {
-				for name, count := range counts {
-					if count > 1 && countTablesWithCol(v.leftTables, name) > 0 {
-						return fmt.Errorf("ambiguous column name: %s", name)
-					}
-				}
-			}
 		}
-		if join.Table.ParenthesizedCommaGroupSize > 1 && len(join.Using) > 0 {
-			counts := map[string]int{}
-			end := joinIndex + join.Table.ParenthesizedCommaGroupSize - 1
-			for member := joinIndex; member <= end && member < len(v.s.Joins); member++ {
-				names, err := v.engine.tableColumnNames(v.s.Joins[member].Table.Name)
-				if err == nil {
-					for _, name := range names {
-						counts[strings.ToLower(name)]++
-					}
-				}
-			}
-			for _, name := range join.Using {
-				if counts[strings.ToLower(name)] > 1 {
-					return fmt.Errorf("ambiguous column name: %s", name)
-				}
-			}
-		}
-
-		if len(join.Using) > 0 {
-			if bad := v.engine.checkUsingColumnsExist(join, v.leftTables); bad != "" {
-				return fmt.Errorf("cannot join using column %s - column not present in both tables", bad)
-			}
-		}
-		v.registerJoinAvailability(join, tn)
-		if err := v.engine.checkUsingAmbiguity(v.s, join, tn, v.leftTables, v.hasRightOrFull); err != nil {
-			return err
-		}
-		v.trackLeftTables(join, tn)
-		if err := v.validateOnForJoin(join); err != nil {
-			return err
+	}
+	for _, name := range join.Using {
+		if counts[strings.ToLower(name)] > 1 {
+			return fmt.Errorf("ambiguous column name: %s", name)
 		}
 	}
 	return nil

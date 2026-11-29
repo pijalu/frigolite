@@ -21,7 +21,6 @@ gocognit	51	execquery	(*SelectEngine).stat4RangeSelectivity	./internal/execquery
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	35	execquery	(*SelectEngine).orderJoinRightByAutomaticIndex	./internal/execquery/select_join_plan.go
 gocognit	34	execquery	(*SelectEngine).joinGroupColumnNames	./internal/execquery/select_join_validate_part3.go
-gocognit	64	execquery	(*joinOnValidator).validateJoins	./internal/execquery/select_join_validate.go
 gocognit	36	execquery	(*SelectEngine).applyJoin	./internal/execquery/select_join.go
 gocognit	36	execquery	(*SelectEngine).materializeVirtualTableJoin	./internal/execquery/select_join.go
 gocognit	47	execquery	vtabOrderByTerms	./internal/execquery/vtab_bestindex.go
@@ -103,7 +102,6 @@ gocyclo	23	execquery	(*SelectEngine).orderJoinRightByAutomaticIndex	./internal/e
 gocyclo	24	execquery	(*SelectEngine).joinBaseScanRows	./internal/execquery/select_join_scan.go
 gocyclo	17	execquery	(*SelectEngine).joinBaseWalkCandidate	./internal/execquery/select_join_scan.go
 gocyclo	17	execquery	(*SelectEngine).joinGroupColumnNames	./internal/execquery/select_join_validate_part3.go
-gocyclo	27	execquery	(*joinOnValidator).validateJoins	./internal/execquery/select_join_validate.go
 gocyclo	26	execquery	(*SelectEngine).applyJoin	./internal/execquery/select_join.go
 gocyclo	21	execquery	(*SelectEngine).materializeVirtualTableJoin	./internal/execquery/select_join.go
 gocyclo	19	execquery	(*SelectEngine).runJoinNestedLoop	./internal/execquery/select_join.go
