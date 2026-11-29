@@ -3340,3 +3340,17 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
     with `git ls-files '*.go' | xargs -0 env PATH=... gocyclo -over 12` in BOTH
     trees; remember `xargs -0 PATH=... cmd` execs a nonexistent command — use
     `env PATH=... cmd`.
+
+- Final ratchet closure (baseline 0): when two extracted functions are both
+  converter-internal, refactor both before one generated-JSON equivalence run;
+  a single canonical `callbackProcs` comparison over all 1196 converted files
+  covers the combined TCL source change. Commit both reductions in one unit
+  only after strict no-NEW, converter equivalence, package tests and
+  staticcheck parity all pass; the refresh then writes an empty baseline.
+- A detached HEAD worktree lacks the converter's default relative testdir
+  (`ori/sqlite/test`). Pass the absolute source tree path with `-testdir` to
+  BOTH current and HEAD `go run ./tools/tclconvert/` invocations; otherwise
+  HEAD silently reports `Processed 0/0` and every generated JSON looks MISSING.
+- Avoid `value, _ := helper(...)` in refactors: project rules forbid `_ =`
+  patterns. If a helper's boolean result is not needed, return only the value
+  (the ignored boolean carried no behavior in the FTS5 struct-column split).
