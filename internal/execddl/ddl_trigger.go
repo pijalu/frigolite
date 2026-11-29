@@ -393,18 +393,8 @@ func (e *DDLExecutor) execCreateTrigger(s *sql.CreateTriggerStmt) *Result {
 	// sqlite_temp_schema; altertab-9.4 creates a TEMP trigger on aux.t1).
 	ctx = e.consolidateTriggerSchema(ctx, tableName, explicitSchema, s.RawSQL)
 	isTempTrigger := isTempTriggerSQL(s.RawSQL) || ctx == e.ctx.GetDB("temp")
-	if !isTempTrigger {
-		if targetSchema, _ := execdml.ParseSchemaName(s.Table); targetSchema != "" {
-			storageSchema := e.ctx.MainDB().Name
-			if explicitSchema {
-				if dot := strings.IndexByte(s.Name, '.'); dot >= 0 {
-					storageSchema = s.Name[:dot]
-				}
-			}
-			if !strings.EqualFold(targetSchema, storageSchema) {
-				return &Result{Error: fmt.Errorf("trigger %s cannot reference objects in database %s", triggerName, targetSchema)}
-			}
-		}
+	if res := e.validateTriggerCrossSchema(s, triggerName, explicitSchema, isTempTrigger); res != nil {
+		return res
 	}
 	if res := e.validateTriggerTarget(s, ctx, triggerName, tableName, isTempTrigger); res != nil {
 		return res
@@ -415,28 +405,8 @@ func (e *DDLExecutor) execCreateTrigger(s *sql.CreateTriggerStmt) *Result {
 	// body survives; otherwise rebuild from the AST.
 	sqlStr := triggerBodySQL(s, triggerName, tableName)
 
-	// SQLite rejects bound parameters (?NNN) in trigger bodies at CREATE
-	// time with "trigger cannot use variables". Match that behavior.
-	if hasBindParameter(sqlStr) {
-		return &Result{Error: fmt.Errorf("trigger cannot use variables")}
-	}
-
-	// Grammar-level restrictions parsed by SQLite's parse.y apply here
-	// (sqlite3BeginTrigger runs when trigger_decl reduces, before the body's
-	// trigger_cmd_list is parsed): INDEXED BY / NOT INDEXED is rejected on
-	// UPDATE/DELETE inside EVERY trigger, while a qualified DML target (trnm)
-	// is rejected only for non-temp triggers — a TEMP trigger may
-	// INSERT/UPDATE/DELETE fully qualified table names in any attached
-	// database (ori/sqlite/test temptrigger 8.x/9.x; e_update-2.1.3). Cross-
-	// database reference fixing (attach.c sqlite3FixTriggerStep) runs after
-	// the whole body parses and is skipped for temp triggers.
-	if err := e.validateTriggerGrammarRestrictions(s.Statements, isTempTrigger); err != nil {
-		return &Result{Error: err}
-	}
-	if !isTempTrigger {
-		if err := e.validateTriggerSchemaRefs(triggerName, s.Statements, ctx); err != nil {
-			return &Result{Error: err}
-		}
+	if res := e.validateTriggerBody(s, sqlStr, triggerName, ctx, isTempTrigger); res != nil {
+		return res
 	}
 
 	entry := &schema.Entry{
@@ -460,6 +430,47 @@ func (e *DDLExecutor) execCreateTrigger(s *sql.CreateTriggerStmt) *Result {
 	e.bufferTriggerUndo(triggerName)
 
 	return &Result{}
+}
+
+// validateTriggerCrossSchema rejects a non-temp trigger whose ON-table's
+// schema qualifier disagrees with the schema that will store the trigger.
+// Temp triggers may target tables in any attached database.
+func (e *DDLExecutor) validateTriggerCrossSchema(s *sql.CreateTriggerStmt, triggerName string, explicitSchema, isTempTrigger bool) *Result {
+	if isTempTrigger {
+		return nil
+	}
+	targetSchema, _ := execdml.ParseSchemaName(s.Table)
+	if targetSchema == "" {
+		return nil
+	}
+	storageSchema := e.ctx.MainDB().Name
+	if explicitSchema {
+		if dot := strings.IndexByte(s.Name, '.'); dot >= 0 {
+			storageSchema = s.Name[:dot]
+		}
+	}
+	if strings.EqualFold(targetSchema, storageSchema) {
+		return nil
+	}
+	return &Result{Error: fmt.Errorf("trigger %s cannot reference objects in database %s", triggerName, targetSchema)}
+}
+
+// validateTriggerBody checks the CREATE-time restrictions on the stored
+// trigger body: no bound parameters, no INDEXED BY / NOT INDEXED on DML steps,
+// and (for non-temp triggers) no cross-database references.
+func (e *DDLExecutor) validateTriggerBody(s *sql.CreateTriggerStmt, sqlStr, triggerName string, ctx *DatabaseContext, isTempTrigger bool) *Result {
+	if hasBindParameter(sqlStr) {
+		return &Result{Error: fmt.Errorf("trigger cannot use variables")}
+	}
+	if err := e.validateTriggerGrammarRestrictions(s.Statements, isTempTrigger); err != nil {
+		return &Result{Error: err}
+	}
+	if !isTempTrigger {
+		if err := e.validateTriggerSchemaRefs(triggerName, s.Statements, ctx); err != nil {
+			return &Result{Error: err}
+		}
+	}
+	return nil
 }
 
 // consolidateTriggerSchema applies SQLite's schema rules for triggers on TEMP
