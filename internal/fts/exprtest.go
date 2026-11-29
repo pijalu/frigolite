@@ -222,14 +222,19 @@ func fts3ExprParseUnbalanced(ctx *fts3ParseCtx, expr string) (*fts3ExprNode, err
 	return res, nil
 }
 
+// fts3ParseState carries the mutable tree state of one parse level.
+type fts3ParseState struct {
+	root            *fts3ExprNode
+	prev            *fts3ExprNode
+	notBranch       *fts3ExprNode
+	isRequirePhrase bool
+}
+
 // fts3ExprParse parses a query expression, stopping at the end of the input
 // or at an unmatched ')' (fts3ExprParse).
 func fts3ExprParse(ctx *fts3ParseCtx, base int) (*fts3ExprNode, int, error) {
-	var root, prev *fts3ExprNode
-	var notBranch *fts3ExprNode
-	isRequirePhrase := true
+	state := &fts3ParseState{isRequirePhrase: true}
 	pos := base
-
 	for {
 		node, consumed, done, err := fts3GetNextNode(ctx, pos)
 		if err != nil {
@@ -245,71 +250,105 @@ func fts3ExprParse(ctx *fts3ParseCtx, base int) (*fts3ExprNode, int, error) {
 			if !ctx.enableParen && node.eType == fts3QueryPhrase && ctx.isNot {
 				// The legacy syntax: a unary '-' becomes an implicit NOT
 				// operator applied to the whole branch.
-				not := &fts3ExprNode{eType: fts3QueryNot, right: node}
-				node.parent = not
-				if notBranch != nil {
-					not.left = notBranch
-					notBranch.parent = not
-				}
-				notBranch = not
-				node = prev
+				node = state.applyLegacyNot(node)
 			} else {
-				eType := node.eType
-				isPhrase := eType == fts3QueryPhrase || node.left != nil
-
-				// A binary operator cannot be the first thing in the
-				// expression, and a phrase cannot follow one directly.
-				if !isPhrase && isRequirePhrase {
-					return nil, 0, &fts3ExprError{msg: "Error parsing expression"}
+				node, err = fts3ExprParseApplyNode(ctx, state, node)
+				if err != nil {
+					return nil, 0, err
 				}
-				if isPhrase && !isRequirePhrase {
-					// Insert an implicit AND operator.
-					and := &fts3ExprNode{eType: fts3QueryAnd}
-					fts3InsertBinaryOperator(ctx, &root, prev, and)
-					prev = and
-				}
-				// NEAR only accepts phrases as operands.
-				if prev != nil &&
-					((eType == fts3QueryNear && !isPhrase && prev.eType != fts3QueryPhrase) ||
-						(eType != fts3QueryPhrase && isPhrase && prev.eType == fts3QueryNear)) {
-					return nil, 0, &fts3ExprError{msg: "Error parsing expression"}
-				}
-				if isPhrase {
-					if root != nil {
-						prev.right = node
-						node.parent = prev
-					} else {
-						root = node
-					}
-				} else {
-					fts3InsertBinaryOperator(ctx, &root, prev, node)
-				}
-				isRequirePhrase = !isPhrase
 			}
-			prev = node
+			state.prev = node
 		}
 		if consumed <= 0 {
 			break
 		}
 		pos += consumed
 	}
-
-	if root != nil && isRequirePhrase {
-		return nil, 0, &fts3ExprError{msg: "Error parsing expression"}
+	root, err := fts3ExprParseFinish(ctx, state)
+	if err != nil {
+		return nil, 0, err
 	}
-	if !ctx.enableParen && notBranch != nil {
-		if root == nil {
-			return nil, 0, &fts3ExprError{msg: "Error parsing expression"}
+	return root, pos - base, nil
+}
+
+// fts3ExprParseError returns SQLite's generic parse failure.
+func fts3ExprParseError() error { return &fts3ExprError{msg: "Error parsing expression"} }
+
+// applyLegacyNot wraps a phrase in the implicit NOT of a legacy '-' operator.
+func (s *fts3ParseState) applyLegacyNot(node *fts3ExprNode) *fts3ExprNode {
+	not := &fts3ExprNode{eType: fts3QueryNot, right: node}
+	node.parent = not
+	if s.notBranch != nil {
+		not.left = s.notBranch
+		s.notBranch.parent = not
+	}
+	s.notBranch = not
+	return s.prev
+}
+
+// fts3ExprParseApplyNode inserts one phrase or operator into the parse tree.
+func fts3ExprParseApplyNode(ctx *fts3ParseCtx, s *fts3ParseState, node *fts3ExprNode) (*fts3ExprNode, error) {
+	eType := node.eType
+	isPhrase := eType == fts3QueryPhrase || node.left != nil
+	if !isPhrase && s.isRequirePhrase {
+		return nil, fts3ExprParseError()
+	}
+	if isPhrase && !s.isRequirePhrase {
+		and := &fts3ExprNode{eType: fts3QueryAnd}
+		fts3InsertBinaryOperator(ctx, &s.root, s.prev, and)
+		s.prev = and
+	}
+	if !fts3ExprParseNearOK(s.prev, eType, isPhrase) {
+		return nil, fts3ExprParseError()
+	}
+	if isPhrase {
+		fts3ExprParseAttachPhrase(s, node)
+	} else {
+		fts3InsertBinaryOperator(ctx, &s.root, s.prev, node)
+	}
+	s.isRequirePhrase = !isPhrase
+	return node, nil
+}
+
+// fts3ExprParseNearOK enforces NEAR's phrase-only operand rule.
+func fts3ExprParseNearOK(prev *fts3ExprNode, eType int, isPhrase bool) bool {
+	if prev == nil {
+		return true
+	}
+	if eType == fts3QueryNear && !isPhrase && prev.eType != fts3QueryPhrase {
+		return false
+	}
+	return !(eType != fts3QueryPhrase && isPhrase && prev.eType == fts3QueryNear)
+}
+
+// fts3ExprParseAttachPhrase links a phrase after an operator or as the root.
+func fts3ExprParseAttachPhrase(s *fts3ParseState, node *fts3ExprNode) {
+	if s.root == nil {
+		s.root = node
+		return
+	}
+	s.prev.right = node
+	node.parent = s.prev
+}
+
+// fts3ExprParseFinish validates the completed level and attaches legacy NOT branches.
+func fts3ExprParseFinish(ctx *fts3ParseCtx, s *fts3ParseState) (*fts3ExprNode, error) {
+	if s.root != nil && s.isRequirePhrase {
+		return nil, fts3ExprParseError()
+	}
+	if !ctx.enableParen && s.notBranch != nil {
+		if s.root == nil {
+			return nil, fts3ExprParseError()
 		}
-		iter := notBranch
+		iter := s.notBranch
 		for iter.left != nil {
 			iter = iter.left
 		}
-		iter.left = root
-		root.parent = iter
-		root = notBranch
+		iter.left = s.root
+		s.root.parent = iter
+		s.root = s.notBranch
 	}
-	return root, pos - base, nil
+	return s.root, nil
 }
 
 // fts3GetNextNode reads the next node of the expression (getNextNode). The
@@ -564,103 +603,121 @@ func fts3ExprBalance(root *fts3ExprNode, maxDepth int) (*fts3ExprNode, error) {
 	if maxDepth == 0 {
 		return nil, &fts3ExprError{msg: "FTS expression tree is too large"}
 	}
-	eType := root.eType
-	if eType == fts3QueryAnd || eType == fts3QueryOr {
-		leaves := make([]*fts3ExprNode, maxDepth)
-		// Set p to the left-most leaf of the tree of eType nodes.
-		p := root
-		for p.eType == eType {
-			p = p.left
+	switch root.eType {
+	case fts3QueryAnd, fts3QueryOr:
+		return fts3ExprBalanceBranch(root, root.eType, maxDepth)
+	case fts3QueryNot:
+		return fts3ExprBalanceNot(root, maxDepth)
+	default:
+		return root, nil
+	}
+}
+
+// fts3ExprBalanceBranch rebuilds an AND/OR tree by pairing leaves by level.
+func fts3ExprBalanceBranch(root *fts3ExprNode, eType, maxDepth int) (*fts3ExprNode, error) {
+	leaves := make([]*fts3ExprNode, maxDepth)
+	p := fts3ExprBalanceLeftLeaf(root, eType)
+	for {
+		parent := p.parent
+		p.parent = nil
+		if parent != nil {
+			parent.left = nil
 		}
-		for {
-			parent := p.parent
-			p.parent = nil
-			if parent != nil {
-				parent.left = nil
-			} else {
-				root = nil
-			}
-			balanced, err := fts3ExprBalance(p, maxDepth-1)
-			if err != nil {
-				return nil, err
-			}
-			p = balanced
-			// Place the balanced subtree in the leaf list, pairing the
-			// leaves of the same level as they come.
-			level := 0
-			for p != nil && level < maxDepth {
-				if leaves[level] == nil {
-					leaves[level] = p
-					p = nil
-				} else {
-					free := &fts3ExprNode{eType: eType}
-					free.left = leaves[level]
-					free.right = p
-					free.left.parent = free
-					free.right.parent = free
-					p = free
-					leaves[level] = nil
-				}
-				level++
-			}
-			if p != nil {
-				return nil, &fts3ExprError{msg: "FTS expression tree is too large"}
-			}
-			if parent == nil {
-				break
-			}
-			// The next leaf of the tree of eType nodes.
-			p = parent.right
-			for p.eType == eType {
-				p = p.left
-			}
-			// Remove the parent from the original tree. The reassignment of
-			// the tree root is unnecessary here: the loop rebuilds the tree
-			// bottom-up from the leaf list below, so only the parent/child
-			// links of the surviving nodes must be re-sewn.
-			parent.right.parent = parent.parent
-			if parent.parent != nil {
-				parent.parent.left = parent.right
-			}
-			parent.parent = nil
-		}
-		// Build the new tree from the leaf list.
-		var result *fts3ExprNode
-		for _, leaf := range leaves {
-			if leaf == nil {
-				continue
-			}
-			if result == nil {
-				result = leaf
-				result.parent = nil
-				continue
-			}
-			free := &fts3ExprNode{eType: eType}
-			free.right = result
-			free.left = leaf
-			free.left.parent = free
-			free.right.parent = free
-			result = free
-			result.parent = nil
-		}
-		root = result
-	} else if eType == fts3QueryNot {
-		left, right := root.left, root.right
-		root.left, root.right = nil, nil
-		left.parent, right.parent = nil, nil
-		var err error
-		left, err = fts3ExprBalance(left, maxDepth-1)
-		if err == nil {
-			right, err = fts3ExprBalance(right, maxDepth-1)
-		}
+		balanced, err := fts3ExprBalance(p, maxDepth-1)
 		if err != nil {
 			return nil, err
 		}
-		root.left = left
-		left.parent = root
-		root.right = right
-		right.parent = root
+		p, err = fts3ExprBalancePairLeaves(leaves, eType, balanced, maxDepth)
+		if err != nil {
+			return nil, err
+		}
+		if parent == nil {
+			break
+		}
+		p = fts3ExprBalanceLeftLeaf(parent.right, eType)
+		fts3ExprBalanceDetachParent(parent)
 	}
+	return fts3ExprBalanceRebuild(leaves, eType), nil
+}
+
+// fts3ExprBalanceLeftLeaf descends to the left-most leaf of an operator tree.
+func fts3ExprBalanceLeftLeaf(p *fts3ExprNode, eType int) *fts3ExprNode {
+	for p.eType == eType {
+		p = p.left
+	}
+	return p
+}
+
+// fts3ExprBalancePairLeaves inserts a balanced subtree into the level list.
+func fts3ExprBalancePairLeaves(leaves []*fts3ExprNode, eType int, p *fts3ExprNode, maxDepth int) (*fts3ExprNode, error) {
+	for level := 0; p != nil && level < maxDepth; level++ {
+		if leaves[level] == nil {
+			leaves[level] = p
+			return nil, nil
+		}
+		free := &fts3ExprNode{eType: eType}
+		free.left = leaves[level]
+		free.right = p
+		free.left.parent = free
+		free.right.parent = free
+		p = free
+		leaves[level] = nil
+	}
+	if p != nil {
+		return nil, &fts3ExprError{msg: "FTS expression tree is too large"}
+	}
+	return nil, nil
+}
+
+// fts3ExprBalanceDetachParent removes a consumed parent from the old tree.
+func fts3ExprBalanceDetachParent(parent *fts3ExprNode) {
+	parent.right.parent = parent.parent
+	if parent.parent != nil {
+		parent.parent.left = parent.right
+	}
+	parent.parent = nil
+}
+
+// fts3ExprBalanceRebuild assembles the final tree from the level list.
+func fts3ExprBalanceRebuild(leaves []*fts3ExprNode, eType int) *fts3ExprNode {
+	var result *fts3ExprNode
+	for _, leaf := range leaves {
+		if leaf == nil {
+			continue
+		}
+		if result == nil {
+			result = leaf
+			result.parent = nil
+			continue
+		}
+		free := &fts3ExprNode{eType: eType}
+		free.right = result
+		free.left = leaf
+		free.left.parent = free
+		free.right.parent = free
+		result = free
+		result.parent = nil
+	}
+	return result
+}
+
+// fts3ExprBalanceNot rebalances the two operands of a NOT node.
+func fts3ExprBalanceNot(root *fts3ExprNode, maxDepth int) (*fts3ExprNode, error) {
+	left, right := root.left, root.right
+	root.left, root.right = nil, nil
+	left.parent, right.parent = nil, nil
+	var err error
+	left, err = fts3ExprBalance(left, maxDepth-1)
+	if err == nil {
+		right, err = fts3ExprBalance(right, maxDepth-1)
+	}
+	if err != nil {
+		return nil, err
+	}
+	root.left = left
+	left.parent = root
+	root.right = right
+	right.parent = root
 	return root, nil
 }
 
