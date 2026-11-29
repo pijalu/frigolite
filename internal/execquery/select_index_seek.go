@@ -158,65 +158,76 @@ func andChainExprs(conjuncts []sql.Expr) sql.Expr {
 // provably-decided matcher calls (select_like_opt.go — the
 // sqlite3_like_count contract).
 func (e *SelectEngine) selectIndexSeekPlanFor(s *sql.SelectStmt, tableEntry *schema.Entry, colDefs []sql.ColumnDef, dbCtx *DatabaseContext) (*indexSeekPlan, error) {
-	if !indexSeekShapeApplies(s, tableEntry) {
+	seek, forced, ok := e.prepareIndexSeekStatement(s, tableEntry, colDefs, dbCtx)
+	if !ok {
 		return nil, nil
 	}
-	if s.From.NotIndexed {
-		// NOT INDEXED forbids every index plan for the table (where9-4.6's
-		// full table scan): the regular scan owns the statement.
-		return nil, nil
-	}
-	seek := s
-	forced := ""
-	if idx := s.From.IndexedBy; idx != "" {
-		// INDEXED BY forces the named index (build.c: the planner must use
-		// it or report "no query solution"): the OR arbitration below is
-		// skipped — the OR arms' own indexes are unavailable.
-		forced = idx
-	} else if whereHasOrConjunct(s.Where) {
-		// The OR-index planner owns the statement when it plans the OR; when
-		// it declines, only the OR-free top-level conjuncts may drive the
-		// seek (a term inside the OR is not a standalone constraint — C
-		// never extracts an arm as an index term). The full WHERE stays the
-		// residual: every candidate row is re-checked against it.
-		if e.orPlanRoutable(s, tableEntry, colDefs, dbCtx) {
-			return nil, nil
-		}
-		where := whereNonOrConjuncts(s.Where)
-		if where == nil {
-			return nil, nil
-		}
-		ns := *s
-		ns.Where = where
-		seek = &ns
-	}
-	loop, err := e.scanLoopForRowCount(queryTableFromRef(seek.From), seek, indexSeekPlanRowCount, false)
+	loop, err := e.indexSeekLoopFor(seek, forced)
 	if err != nil {
 		return nil, err
-	}
-	if forced != "" {
-		if e.schemaIndexEntry(forced) == nil {
-			return nil, nil
-		}
-		loop = scanLoop{kind: loopIndex, token: forced, seek: true, bestEst: loop.bestEst, nRow: loop.nRow}
 	}
 	if loop.kind != loopIndex || !loop.seek || loop.token == "PRIMARY KEY" {
 		return nil, nil
 	}
-	if len(s.OrderBy) > 0 && len(s.GroupBy) == 0 && !s.Distinct {
-		// A seek the ORDER BY delivery rides would double-serve the order
-		// (the post-scan index-order emission owns those shapes): keep the
-		// regular scan there. A seek that does NOT deliver runs ahead of the
-		// comparator sort like C's seek+temp-b-tree plan.
-		if _, sat := e.indexLoopOrderSatisfied(queryTableFromRef(s.From), loop, s); sat {
-			return nil, nil
-		}
+	if e.indexSeekOrderBlocks(s, loop) {
+		return nil, nil
 	}
 	plan := e.buildIndexSeekPlan(seek, tableEntry, colDefs, loop.token)
 	if plan == nil || plan.patternDriven {
 		return nil, nil
 	}
 	return plan, nil
+}
+
+// prepareIndexSeekStatement resolves the statement shape, index hints, and
+// OR arbitration, returning the WHERE scope the seek planner must use.
+func (e *SelectEngine) prepareIndexSeekStatement(s *sql.SelectStmt, tableEntry *schema.Entry, colDefs []sql.ColumnDef, dbCtx *DatabaseContext) (*sql.SelectStmt, string, bool) {
+	if !indexSeekShapeApplies(s, tableEntry) || s.From.NotIndexed {
+		return nil, "", false
+	}
+	seek := s
+	forced := ""
+	if idx := s.From.IndexedBy; idx != "" {
+		forced = idx
+	} else if whereHasOrConjunct(s.Where) {
+		if e.orPlanRoutable(s, tableEntry, colDefs, dbCtx) {
+			return nil, "", false
+		}
+		where := whereNonOrConjuncts(s.Where)
+		if where == nil {
+			return nil, "", false
+		}
+		ns := *s
+		ns.Where = where
+		seek = &ns
+	}
+	return seek, forced, true
+}
+
+// indexSeekLoopFor plans the seek loop, overriding it with an INDEXED BY
+// index when one was forced. A missing forced index declines the seek.
+func (e *SelectEngine) indexSeekLoopFor(seek *sql.SelectStmt, forced string) (scanLoop, error) {
+	loop, err := e.scanLoopForRowCount(queryTableFromRef(seek.From), seek, indexSeekPlanRowCount, false)
+	if err != nil {
+		return scanLoop{}, err
+	}
+	if forced == "" {
+		return loop, nil
+	}
+	if e.schemaIndexEntry(forced) == nil {
+		return scanLoop{}, nil
+	}
+	return scanLoop{kind: loopIndex, token: forced, seek: true, bestEst: loop.bestEst, nRow: loop.nRow}, nil
+}
+
+// indexSeekOrderBlocks declines a seek that would double-serve an ORDER BY
+// the regular index-order path already delivers.
+func (e *SelectEngine) indexSeekOrderBlocks(s *sql.SelectStmt, loop scanLoop) bool {
+	if len(s.OrderBy) == 0 || len(s.GroupBy) > 0 || s.Distinct {
+		return false
+	}
+	_, sat := e.indexLoopOrderSatisfied(queryTableFromRef(s.From), loop, s)
+	return sat
 }
 
 // indexSeekShapeApplies reports whether the statement is a single-table scan
