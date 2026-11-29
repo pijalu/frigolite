@@ -2083,23 +2083,8 @@ func splitArgSpec(spec string) (string, string, bool) {
 
 // callProc calls a user-defined procedure.
 func (i *Interp) callProc(proc *Proc, args []string, callerVars map[string]string) error {
-	if proc.Name == "set_file_format" && len(args) == 1 {
-		format, err := strconv.Atoi(args[0])
-		if err != nil {
-			return fmt.Errorf("set_file_format: invalid format %q", args[0])
-		}
-		i.stmts = append(i.stmts, Stmt{Type: "header_format", FileFormat: format, TestName: i.curTest})
-		return nil
-	}
-	if proc.Name == "alter_table" && len(args) >= 2 {
-		format := 2
-		if len(args) >= 3 {
-			if parsed, err := strconv.Atoi(args[2]); err == nil {
-				format = parsed
-			}
-		}
-		i.stmts = append(i.stmts, Stmt{Type: "alter_table", TableName: args[0], SchemaSQL: args[1], FileFormat: format, TestName: i.curTest})
-		return nil
+	if handled, err := i.callSpecialProc(proc, args); handled {
+		return err
 	}
 	i.depth++
 	if i.depth > 100 {
@@ -2111,10 +2096,48 @@ func (i *Interp) callProc(proc *Proc, args []string, callerVars map[string]strin
 	savedGlobals := i.procGlobals
 	i.procGlobals = make(map[string]bool)
 	defer func() { i.procGlobals = savedGlobals }()
-	// A procedure that receives a runtime query value post-processes the
-	// rows the query returns (fts3expr3.test's strip_phrase_data). The
-	// result is only known at run time, so the fixture records the
-	// procedure and the harness applies it to the rendered rows.
+	i.applyProcRuntimeTransforms(proc, args)
+	localVars := bindProcArgs(proc, args)
+	previousLocalVars := i.currentLocalVars
+	i.currentLocalVars = localVars
+	err := i.execScript(proc.Body, localVars)
+	i.currentLocalVars = previousLocalVars
+	i.depth--
+	if flow, ok := err.(*ControlFlow); ok && flow.Kind == "return" {
+		i.vars[""] = flow.Result
+		return nil
+	}
+	return err
+}
+
+// callSpecialProc handles fixture procedures that record conversion-time
+// statements instead of executing a proc body. It reports whether proc was
+// one of those special cases.
+func (i *Interp) callSpecialProc(proc *Proc, args []string) (bool, error) {
+	if proc.Name == "set_file_format" && len(args) == 1 {
+		format, err := strconv.Atoi(args[0])
+		if err != nil {
+			return true, fmt.Errorf("set_file_format: invalid format %q", args[0])
+		}
+		i.stmts = append(i.stmts, Stmt{Type: "header_format", FileFormat: format, TestName: i.curTest})
+		return true, nil
+	}
+	if proc.Name == "alter_table" && len(args) >= 2 {
+		format := 2
+		if len(args) >= 3 {
+			if parsed, err := strconv.Atoi(args[2]); err == nil {
+				format = parsed
+			}
+		}
+		i.stmts = append(i.stmts, Stmt{Type: "alter_table", TableName: args[0], SchemaSQL: args[1], FileFormat: format, TestName: i.curTest})
+		return true, nil
+	}
+	return false, nil
+}
+
+// applyProcRuntimeTransforms records a proc as the row transformer when one
+// of its arguments is a runtime query value that has no transform yet.
+func (i *Interp) applyProcRuntimeTransforms(proc *Proc, args []string) {
 	for _, arg := range args {
 		if id, ok := runtimeValueID(arg); ok {
 			if stmt := i.runtimeStatement(id); stmt != nil && stmt.TransformProc == "" {
@@ -2124,7 +2147,11 @@ func (i *Interp) callProc(proc *Proc, args []string, callerVars map[string]strin
 			}
 		}
 	}
-	// Create a new local scope (procs get their own scope in TCL)
+}
+
+// bindProcArgs creates a proc call's local scope, including optional-argument
+// defaults and the trailing `args` list for a variadic proc.
+func bindProcArgs(proc *Proc, args []string) map[string]string {
 	localVars := make(map[string]string)
 	variadic := len(proc.Args) > 0 && proc.Args[len(proc.Args)-1] == "args"
 	fixedArgs := len(proc.Args)
@@ -2147,16 +2174,7 @@ func (i *Interp) callProc(proc *Proc, args []string, callerVars map[string]strin
 		remaining := args[fixedArgs:]
 		localVars["args"] = tclList(remaining)
 	}
-	previousLocalVars := i.currentLocalVars
-	i.currentLocalVars = localVars
-	err := i.execScript(proc.Body, localVars)
-	i.currentLocalVars = previousLocalVars
-	i.depth--
-	if flow, ok := err.(*ControlFlow); ok && flow.Kind == "return" {
-		i.vars[""] = flow.Result
-		return nil
-	}
-	return err
+	return localVars
 }
 
 // cmdLappend implements `lappend varname args...`.
