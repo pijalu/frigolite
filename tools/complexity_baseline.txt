@@ -2,7 +2,6 @@ gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views
 gocognit	33	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
 gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
-gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
 gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
@@ -24,7 +23,6 @@ gocyclo	21	execddl	renameColumnInIndexSQL	./internal/execddl/alter_quotefix.go
 gocyclo	23	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
 gocyclo	21	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocyclo	23	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
-gocyclo	29	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
 gocyclo	16	execddl	renamedColumnInUpdateFromSubquery	./internal/execddl/alter_rename.go
 gocyclo	18	execddl	(*DDLExecutor).execCreateTrigger	./internal/execddl/ddl_trigger.go
 gocyclo	16	execddl	(*DDLExecutor).execCreateVirtualTable	./internal/execddl/ddl_vtab.go

@@ -969,45 +969,16 @@ func appendConstraintColumnRanges(source string, create *sql.CreateTableStmt, ct
 	if len(create.Constraints) == 0 {
 		return ranges
 	}
-	tokenizer := sql.NewTokenizer(source)
-	var tokens []sql.Token
-	for {
-		token := tokenizer.Next()
-		if token.Type == sql.TokenEOF || token.Type == sql.TokenError {
-			break
-		}
-		tokens = append(tokens, token)
-	}
-	for i := 0; i < len(tokens); i++ {
-		isColumnList := strings.EqualFold(tokens[i].Value, "UNIQUE") ||
-			strings.EqualFold(tokens[i].Value, "PRIMARY") && i+1 < len(tokens) && strings.EqualFold(tokens[i+1].Value, "KEY") ||
-			strings.EqualFold(tokens[i].Value, "FOREIGN") && i+1 < len(tokens) && strings.EqualFold(tokens[i+1].Value, "KEY")
-		if !isColumnList {
+	tokens := renameSourceTokens(source)
+	for i := range tokens {
+		if !isConstraintColumnListStart(tokens, i) {
 			continue
 		}
-		open := i + 1
-		if strings.EqualFold(tokens[i].Value, "PRIMARY") || strings.EqualFold(tokens[i].Value, "FOREIGN") {
-			open = i + 2
-		}
-		for open < len(tokens) && tokens[open].Type != sql.TokenLParen && tokens[open].Type != sql.TokenComma && tokens[open].Type != sql.TokenRParen {
-			open++
-		}
-		if open >= len(tokens) || tokens[open].Type != sql.TokenLParen {
+		open := constraintColumnListOpen(tokens, i)
+		if open < 0 {
 			continue
 		}
-		depth := 1
-		for j := open + 1; j < len(tokens) && depth > 0; j++ {
-			switch tokens[j].Type {
-			case sql.TokenLParen:
-				depth++
-			case sql.TokenRParen:
-				depth--
-			default:
-				if depth == 1 && (tokens[j].Type == sql.TokenIdentifier || tokens[j].Type == sql.TokenString) && strings.EqualFold(tokens[j].Value, ctx.OldName) {
-					ranges = append(ranges, RenameRange{Start: tokens[j].Pos, End: renameTokenEnd(source, tokens[j])})
-				}
-			}
-		}
+		ranges = appendConstraintColumnRangesInParens(source, tokens, open, ctx, ranges)
 	}
 	return ranges
 }
