@@ -3426,3 +3426,20 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   the hot path, not b-tree logic.
 - `-focus` on pprof needs the Go function name, not the phase label
   (`indexedSelect`, not `indexed-select`).
+
+## 2026-11-30 — scan offset-gate lever (family-mode artifact)
+
+- A `FRIGOLITE_TEST=<family>` failure that does NOT reproduce in the full
+  coverage gate is a FAMILY-MODE harness artifact, not an engine
+  regression: func6's offrec cases ("record not found!") fail in family
+  mode at pristine HEAD and every recent commit while full-suite gates
+  pass NEW=0 at the same trees. ALWAYS run the pristine-HEAD family check
+  BEFORE debugging engine code; the full-suite gate is the regression
+  truth. The chase cost an offset-derivation revert + a window-pool
+  revert (both parked with diagnoses: pool-only reproduces the artifact
+  too; the pool's byte-identical A/B held — resume it only with a
+  family-independent reproduction).
+- perfbench phase-isolated profiling on darwin: 30-76% of samples sit in
+  runtime.kevent/madvise (ITIMER_PROF landing on parked threads) — do not
+  read them as wall cost; A/B wall times are the evidence (GOGC=off
+  measured SLOWER).
