@@ -28,25 +28,7 @@ func (e *DMLExecutor) insertRow(pg *pager.Pager, tableEntry *schema.Entry, colDe
 // shape resolved once per statement so the row loop pays no memo
 // revalidation per row.
 func (e *DMLExecutor) insertRowSh(pg *pager.Pager, tableEntry *schema.Entry, colDefs []sql.ColumnDef, values []interface{}, fixedRowID *int64, orConflict string, sh *insertTableShape) *Result {
-	// Route FTS virtual table inserts directly to the FTS table. The shape
-	// memo's noFTS flag (a pure function of the schema row) skips the two
-	// engine map lookups for every plain b-tree row.
-	if sh == nil {
-		sh = e.insertShapeFor(tableEntry, colDefs)
-		if sh == nil {
-			// Cold internal writes (ANALYZE's sqlite_stat1 rows) pass no
-			// column defs, so the memo — which requires them — declines.
-			// Resolve a minimal non-memoized shape: FTS routing still applies
-			// (a nil colDefs write to an FTS table must not skip it); the
-			// remaining flags mirror the pre-threading cold path, which
-			// derived them per call from the same inputs.
-			sh = &insertTableShape{
-				autoinc:     tableEntry != nil && e.ctx.TableHasAutoIncrement(tableEntry.Name),
-				hasTriggers: tableEntry != nil && e.hasTriggersForTable(tableEntry.Name),
-			}
-			sh.noFTS = tableEntry == nil || !e.isFTSBackedInsert(tableEntry.Name)
-		}
-	}
+	sh = e.resolveInsertShapeSh(tableEntry, colDefs, sh)
 	if !sh.noFTS {
 		if res := e.insertFTSRow(tableEntry, values, fixedRowID, orConflict); res != nil {
 			return res
@@ -69,9 +51,8 @@ func (e *DMLExecutor) insertRowSh(pg *pager.Pager, tableEntry *schema.Entry, col
 	// enforcement happens at the pager itself (AllocatePage returns nil once
 	// numPages exceeds maxPageCount), so transaction-level consistency is
 	// preserved by the BEGIN/ROLLBACK pairing without a per-row scope.
-	var stmt *pager.StmtJournal
-	if !e.ctx.InFTSFlush() && e.ctx.ForeignKeys() {
-		stmt = pg.BeginStatement()
+	stmt := e.beginInsertStmtJournal(pg)
+	if stmt != nil {
 		defer pg.EndStatement(stmt)
 	}
 
@@ -83,40 +64,60 @@ func (e *DMLExecutor) insertRowSh(pg *pager.Pager, tableEntry *schema.Entry, col
 	// Unwrap collation wrappers (a trigger body may pass a column value
 	// wrapped with its collation) so only raw values are stored.
 	unwrapCollationWrappers(values)
+	if res := e.finishInsertRowSh(pg, stmt, tableEntry, colDefs, values, nextRowID, sh); res != nil {
+		return res
+	}
+	return e.insertSuccessResult(nextRowID)
+}
 
-	_, res = e.writeTableRowSh(pg, tableEntry, colDefs, values, nextRowID, sh)
+// resolveInsertShapeSh returns the pre-resolved statement shape, resolving a
+// minimal non-memoized one for cold internal writes (e.g. ANALYZE's
+// sqlite_stat1 rows) that pass no column defs. FTS routing still applies to
+// those writes; the remaining flags mirror the pre-threading cold path.
+func (e *DMLExecutor) resolveInsertShapeSh(tableEntry *schema.Entry, colDefs []sql.ColumnDef, sh *insertTableShape) *insertTableShape {
+	if sh != nil {
+		return sh
+	}
+	if memo := e.insertShapeFor(tableEntry, colDefs); memo != nil {
+		return memo
+	}
+	sh = &insertTableShape{
+		autoinc:     tableEntry != nil && e.ctx.TableHasAutoIncrement(tableEntry.Name),
+		hasTriggers: tableEntry != nil && e.hasTriggersForTable(tableEntry.Name),
+	}
+	sh.noFTS = tableEntry == nil || !e.isFTSBackedInsert(tableEntry.Name)
+	return sh
+}
+
+// beginInsertStmtJournal opens a statement journal for a normal INSERT so a
+// statement-end FK failure can roll back the row plus its trigger side
+// effects. FTS flush shadow writes and FK-OFF inserts skip it.
+func (e *DMLExecutor) beginInsertStmtJournal(pg *pager.Pager) *pager.StmtJournal {
+	if e.ctx.InFTSFlush() || !e.ctx.ForeignKeys() {
+		return nil
+	}
+	return pg.BeginStatement()
+}
+
+// finishInsertRowSh writes the table row and maintains its indexes, fires the
+// preupdate hook and AFTER INSERT triggers, then enforces statement-end FKs.
+// A failure returns the non-nil Result; the caller's statement journal is
+// rolled back only for the FK case, matching SQLite's check ordering.
+func (e *DMLExecutor) finishInsertRowSh(pg *pager.Pager, stmt *pager.StmtJournal, tableEntry *schema.Entry, colDefs []sql.ColumnDef, values []interface{}, nextRowID int64, sh *insertTableShape) *Result {
+	_, res := e.writeTableRowSh(pg, tableEntry, colDefs, values, nextRowID, sh)
 	if res != nil {
 		return res
 	}
-	// tree is the executor's cached write tree (insertWriteTree) — it is
-	// NOT closed here: its lifetime is the executor's (a per-row Close
-	// would turn the reuse into a per-row Close+reopen); cursors opened on
-	// it are released explicitly by their probes (Cursor.Close).
-	// Fire the preupdate hook with the new row's values (fireInsertRowPreupdate
-	// skips the event entirely when no hook consumes it).
 	if res := e.fireInsertRowPreupdate(pg, tableEntry, nextRowID, values); res != nil {
 		return res
 	}
-
-	// Maintain indexes: evaluate partial predicates and expression keys in a
-	// pure context (a non-deterministic date function raises SQLite's
-	// "non-deterministic use of ... in an index" error) and write the new
-	// row's index entries. On failure the just-written table row is removed
-	// (SQLite rolls the whole statement back).
 	if err := e.maintainIndexesOnInsert(tableEntry, colDefs, values, nextRowID); err != nil {
 		e.rollbackInsertedRow(pg, tableEntry, nextRowID)
 		return &Result{Error: err}
 	}
-
-	// Fire AFTER INSERT triggers — but only if triggers exist for this table.
 	if res := e.fireAfterInsertRowTriggers(tableEntry, colDefs, values, nextRowID); res != nil {
 		return res
 	}
-
-	// Enforce FOREIGN KEY constraints at statement end (only when PRAGMA
-	// foreign_keys is ON). The check runs after the AFTER triggers so a
-	// trigger may repair the violation (e_fkey-31.3). On failure the whole
-	// statement is rolled back to the pre-insert statement journal.
 	if e.ctx.ForeignKeys() {
 		if res := e.ctx.CheckForeignKeyViolations(tableEntry, colDefs, values, 0); res.Error != nil {
 			e.ctx.RollbackPagerStatement(pg, stmt)
@@ -124,11 +125,13 @@ func (e *DMLExecutor) insertRowSh(pg *pager.Pager, tableEntry *schema.Entry, col
 			return res
 		}
 	}
-	// Reusable per-row success result (executor scratch — the fields are
-	// consumed by insertOneTuple before the next row; see insRowRes). At
-	// INSERT nesting depth >= 2 the outer statement's row staging may still
-	// be pending, so the nested row builds fresh (see insDepth).
-	res = &e.insRowRes
+	return nil
+}
+
+// insertSuccessResult returns the reusable per-row success Result (executor
+// scratch below INSERT nesting depth 2, fresh Result for nested rows).
+func (e *DMLExecutor) insertSuccessResult(nextRowID int64) *Result {
+	res := &e.insRowRes
 	if e.insDepth > 1 {
 		res = &Result{}
 	}
