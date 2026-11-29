@@ -95,21 +95,12 @@ func (e *SelectEngine) stat4RangeSelectivity(ref indexedRef, refs []indexedRef, 
 	if _, err := e.ctx.Schema().FindTable("sqlite_stat4"); err != nil {
 		return 0, false, nil
 	}
-	if ref.constantExpr != nil {
-		value, err := e.ctx.EvalExpr(ref.constantExpr, nil)
-		if err != nil {
-			return 0, false, err
-		}
-		ref.constant = value
+	ref, err := e.stat4RefConstant(ref)
+	if err != nil {
+		return 0, false, err
 	}
 	oneSided := ref.op == ">" || ref.op == ">=" || ref.op == "<" || ref.op == "<="
-	if ref.op != "BETWEEN" && !oneSided {
-		return 0, false, nil
-	}
-	if ref.op == "BETWEEN" && (ref.rangeLow == nil || ref.rangeHigh == nil) {
-		return 0, false, nil
-	}
-	if oneSided && ref.constant == nil {
+	if !stat4RangeOpOK(ref, oneSided) {
 		return 0, false, nil
 	}
 	cols := e.indexColumns(ref.indexName)
@@ -117,6 +108,43 @@ func (e *SelectEngine) stat4RangeSelectivity(ref indexedRef, refs []indexedRef, 
 	if pos >= len(cols) {
 		return 0, false, nil
 	}
+	prefix, ok := e.stat4PrefixValues(ref, refs, cols, pos)
+	if !ok {
+		return 0, false, nil
+	}
+	samples := e.stat4LoadSamples(ref, pos)
+	total := e.stat4TotalRows(ref, pos, samples)
+	fraction, ok := stat4Estimate(ref, samples, prefix, pos, total)
+	return fraction, ok, nil
+}
+
+// stat4RefConstant evaluates a bound expression once into the ref.
+func (e *SelectEngine) stat4RefConstant(ref indexedRef) (indexedRef, error) {
+	if ref.constantExpr != nil {
+		value, err := e.ctx.EvalExpr(ref.constantExpr, nil)
+		if err != nil {
+			return ref, err
+		}
+		ref.constant = value
+	}
+	return ref, nil
+}
+
+// stat4RangeOpOK reports whether the ref is a usable stat4 range: a fully
+// bounded BETWEEN or a one-sided comparison with a constant bound.
+func stat4RangeOpOK(ref indexedRef, oneSided bool) bool {
+	if ref.op != "BETWEEN" && !oneSided {
+		return false
+	}
+	if ref.op == "BETWEEN" && (ref.rangeLow == nil || ref.rangeHigh == nil) {
+		return false
+	}
+	return !oneSided || ref.constant != nil
+}
+
+// stat4PrefixValues resolves the leading equality constraints of the index
+// that precede the range column.
+func (e *SelectEngine) stat4PrefixValues(ref indexedRef, refs []indexedRef, cols []string, pos int) ([]interface{}, bool) {
 	prefix := make([]interface{}, pos)
 	for i := 0; i < pos; i++ {
 		found := false
@@ -127,18 +155,23 @@ func (e *SelectEngine) stat4RangeSelectivity(ref indexedRef, refs []indexedRef, 
 			}
 		}
 		if !found {
-			return 0, false, nil
+			return nil, false
 		}
 	}
+	return prefix, true
+}
+
+// stat4LoadSamples reads the sqlite_stat4 rows for ref's index.
+func (e *SelectEngine) stat4LoadSamples(ref indexedRef, pos int) []stat4PlannerSample {
 	table, err := e.ctx.Schema().FindTable("sqlite_stat4")
 	if err != nil {
-		return 0, false, nil
+		return nil
 	}
 	tree := e.ctx.TableBTree("sqlite_stat4", table.RootPage, true)
 	defer tree.Close()
 	cursor, err := tree.OpenCursor()
 	if err != nil {
-		return 0, false, nil
+		return nil
 	}
 	defer cursor.Close()
 	var samples []stat4PlannerSample
@@ -147,40 +180,55 @@ func (e *SelectEngine) stat4RangeSelectivity(ref indexedRef, refs []indexedRef, 
 		if readErr != nil || cell == nil {
 			break
 		}
-		record, decodeErr := storage.DecodeRecord(cell.Payload)
-		if decodeErr == nil && len(record.Values) >= 6 && strings.EqualFold(stat4Text(record.Values[1]), ref.indexName) {
-			sampleBytes, sampleOK := record.Values[5].([]byte)
-			neq, neqOK := parseStat4Counts(record.Values[2])
-			nlt, nltOK := parseStat4Counts(record.Values[3])
-			if sampleOK && neqOK && nltOK {
-				if sampleRecord, sampleErr := storage.DecodeRecord(sampleBytes); sampleErr == nil && len(sampleRecord.Values) > pos {
-					samples = append(samples, stat4PlannerSample{values: sampleRecord.Values, neq: neq, nlt: nlt})
-				}
-			}
+		if sample, ok := stat4SampleFromCell(cell.Payload, ref.indexName, pos); ok {
+			samples = append(samples, sample)
 		}
-		ok, nextErr := cursor.Next()
-		if nextErr != nil || !ok {
+		more, nextErr := cursor.Next()
+		if nextErr != nil || !more {
 			break
 		}
 	}
-	total := int64(0)
+	return samples
+}
+
+// stat4SampleFromCell decodes one sqlite_stat4 sample row for the index.
+func stat4SampleFromCell(payload []byte, indexName string, pos int) (stat4PlannerSample, bool) {
+	record, decodeErr := storage.DecodeRecord(payload)
+	if decodeErr != nil || len(record.Values) < 6 || !strings.EqualFold(stat4Text(record.Values[1]), indexName) {
+		return stat4PlannerSample{}, false
+	}
+	sampleBytes, sampleOK := record.Values[5].([]byte)
+	neq, neqOK := parseStat4Counts(record.Values[2])
+	nlt, nltOK := parseStat4Counts(record.Values[3])
+	if !sampleOK || !neqOK || !nltOK {
+		return stat4PlannerSample{}, false
+	}
+	sampleRecord, sampleErr := storage.DecodeRecord(sampleBytes)
+	if sampleErr != nil || len(sampleRecord.Values) <= pos {
+		return stat4PlannerSample{}, false
+	}
+	return stat4PlannerSample{values: sampleRecord.Values, neq: neq, nlt: nlt}, true
+}
+
+// stat4TotalRows returns the row count used as the fraction denominator.
+func (e *SelectEngine) stat4TotalRows(ref indexedRef, pos int, samples []stat4PlannerSample) int64 {
 	if pos == 0 {
 		stats := e.stat1Tokens(ref.indexName)
 		if len(stats) > 0 {
-			total = stats[0]
+			return stats[0]
 		}
 	} else if len(samples) > 0 && len(samples[0].neq) > pos-1 {
-		total = samples[0].neq[pos-1]
+		return samples[0].neq[pos-1]
 	}
-	var fraction float64
-	var ok bool
+	return 0
+}
+
+// stat4Estimate selects the BETWEEN or one-sided estimator for the ref.
+func stat4Estimate(ref indexedRef, samples []stat4PlannerSample, prefix []interface{}, pos int, total int64) (float64, bool) {
 	if ref.op == "BETWEEN" {
-		fraction, ok = stat4RangeFraction(samples, prefix, pos, ref.rangeLow, ref.rangeHigh, total)
-	} else {
-		above := ref.op == ">" || ref.op == ">="
-		fraction, ok = stat4OneSidedFraction(samples, prefix, pos, ref.constant, total, above)
+		return stat4RangeFraction(samples, prefix, pos, ref.rangeLow, ref.rangeHigh, total)
 	}
-	return fraction, ok, nil
+	return stat4OneSidedFraction(samples, prefix, pos, ref.constant, total, ref.op == ">" || ref.op == ">=")
 }
 
 type stat4PlannerSample struct {
