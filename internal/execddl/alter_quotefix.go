@@ -382,64 +382,104 @@ func renameColumnInTriggerSQL(source, oldName, newName string, renamePseudoColum
 	if err != nil {
 		return "", err
 	}
-	appendRange := func(token sql.Token) {
-		for _, existing := range ranges {
-			if existing.Start == token.Pos && existing.End == token.End {
-				return
-			}
+	tokens := collectRenameTokens(source)
+	var state triggerTokenState
+	for i, token := range tokens {
+		state.observe(token)
+		if triggerRenameNeeded(tokens, i, token, oldName, renamePseudoColumns, state) {
+			appendUniqueRange(&ranges, token)
 		}
-		ranges = append(ranges, RenameRange{Start: token.Pos, End: token.End})
 	}
+	return rename.ApplyContextRenames(source, ranges, ctx), nil
+}
+
+// collectRenameTokens tokenizes SQL until EOF or the first token error.
+func collectRenameTokens(source string) []sql.Token {
 	tokenizer := sql.NewTokenizer(source)
 	tokens := make([]sql.Token, 0, 32)
 	for {
 		token := tokenizer.Next()
 		if token.Type == sql.TokenEOF || token.Type == sql.TokenError {
-			break
+			return tokens
 		}
 		tokens = append(tokens, token)
 	}
-	bodyStarted := false
-	updateOfList := false
-	updateKeyword := false
-	for i, token := range tokens {
-		if token.Type == sql.TokenKeyword && strings.EqualFold(token.Value, "BEGIN") {
-			bodyStarted = true
-		}
-		if !bodyStarted {
-			if strings.EqualFold(token.Value, "UPDATE") {
-				updateKeyword = true
-			} else if updateKeyword && strings.EqualFold(token.Value, "OF") {
-				updateOfList = true
-			} else if strings.EqualFold(token.Value, "ON") {
-				updateOfList = false
-			}
-		}
-		if !bodyStarted && renamePseudoColumns && updateOfList && token.Type == sql.TokenIdentifier && strings.EqualFold(token.Value, oldName) {
-			appendRange(token)
-		}
-		if !bodyStarted && renamePseudoColumns && (token.Type == sql.TokenIdentifier || token.Type == sql.TokenKeyword) && strings.EqualFold(token.Value, oldName) && i >= 2 && tokens[i-1].Type == sql.TokenDot && (strings.EqualFold(tokens[i-2].Value, "new") || strings.EqualFold(tokens[i-2].Value, "old")) {
-			appendRange(token)
-		}
-		if bodyStarted && (token.Type == sql.TokenIdentifier || token.Type == sql.TokenKeyword) && strings.EqualFold(token.Value, oldName) {
-			if !renamePseudoColumns && i >= 2 && tokens[i-1].Type == sql.TokenDot && (strings.EqualFold(tokens[i-2].Value, "new") || strings.EqualFold(tokens[i-2].Value, "old")) {
-				continue
-			}
-			alreadyAdded := false
-			for _, r := range ranges {
-				if r.Start == token.Pos && r.End == token.End {
-					alreadyAdded = true
-					break
-				}
-			}
-			if !alreadyAdded {
-				appendRange(token)
-			}
-			continue
+}
+
+// triggerTokenState tracks the header state that gates pseudo-column renames.
+type triggerTokenState struct {
+	bodyStarted   bool
+	updateOfList  bool
+	updateKeyword bool
+}
+
+// observe advances the header state with one token.
+func (s *triggerTokenState) observe(token sql.Token) {
+	if token.Type == sql.TokenKeyword && strings.EqualFold(token.Value, "BEGIN") {
+		s.bodyStarted = true
+	}
+	if s.bodyStarted {
+		return
+	}
+	switch {
+	case strings.EqualFold(token.Value, "UPDATE"):
+		s.updateKeyword = true
+	case s.updateKeyword && strings.EqualFold(token.Value, "OF"):
+		s.updateOfList = true
+	case strings.EqualFold(token.Value, "ON"):
+		s.updateOfList = false
+	}
+}
+
+// triggerRenameNeeded reports whether one token needs a rename range.
+func triggerRenameNeeded(tokens []sql.Token, i int, token sql.Token, oldName string, renamePseudoColumns bool, state triggerTokenState) bool {
+	if state.bodyStarted {
+		return triggerBodyRenameNeeded(tokens, i, token, oldName, renamePseudoColumns)
+	}
+	return triggerHeaderRenameNeeded(tokens, i, token, oldName, renamePseudoColumns, state)
+}
+
+// triggerHeaderRenameNeeded handles UPDATE OF lists and NEW/OLD pseudo-columns.
+func triggerHeaderRenameNeeded(tokens []sql.Token, i int, token sql.Token, oldName string, renamePseudoColumns bool, state triggerTokenState) bool {
+	if !renamePseudoColumns {
+		return false
+	}
+	if state.updateOfList && token.Type == sql.TokenIdentifier && strings.EqualFold(token.Value, oldName) {
+		return true
+	}
+	return triggerTokenNamesOld(token, oldName) && isNewOldQualified(tokens, i)
+}
+
+// triggerBodyRenameNeeded handles body references, excluding unqualified NEW/OLD when disabled.
+func triggerBodyRenameNeeded(tokens []sql.Token, i int, token sql.Token, oldName string, renamePseudoColumns bool) bool {
+	if !triggerTokenNamesOld(token, oldName) {
+		return false
+	}
+	if !renamePseudoColumns && isNewOldQualified(tokens, i) {
+		return false
+	}
+	return true
+}
+
+// triggerTokenNamesOld reports whether a token names the renamed column.
+func triggerTokenNamesOld(token sql.Token, oldName string) bool {
+	return (token.Type == sql.TokenIdentifier || token.Type == sql.TokenKeyword) && strings.EqualFold(token.Value, oldName)
+}
+
+// isNewOldQualified reports whether a token follows NEW. or OLD.
+func isNewOldQualified(tokens []sql.Token, i int) bool {
+	return i >= 2 && tokens[i-1].Type == sql.TokenDot &&
+		(strings.EqualFold(tokens[i-2].Value, "new") || strings.EqualFold(tokens[i-2].Value, "old"))
+}
+
+// appendUniqueRange appends a rename span unless it is already present.
+func appendUniqueRange(ranges *[]RenameRange, token sql.Token) {
+	for _, existing := range *ranges {
+		if existing.Start == token.Pos && existing.End == token.End {
+			return
 		}
 	}
-
-	return rename.ApplyContextRenames(source, ranges, ctx), nil
+	*ranges = append(*ranges, RenameRange{Start: token.Pos, End: token.End})
 }
 
 func findForeignKeyColumnRanges(source, tableName, oldName string) []RenameRange {

@@ -7,7 +7,6 @@ gocognit	43	exec	(*Engine).commitFlushAllPagers	./internal/exec/transaction.go
 gocognit	40	execconstraint	(*ConstraintEnforcer).authFKActions	./internal/execconstraint/auth_events.go
 gocognit	40	execconstraint	(*ConstraintEnforcer).authFKCheckPass	./internal/execconstraint/auth_events.go
 gocognit	33	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
-gocognit	52	execddl	renameColumnInTriggerSQL	./internal/execddl/alter_quotefix.go
 gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
 gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
@@ -59,7 +58,6 @@ gocyclo	24	execconstraint	(*ConstraintEnforcer).authFKCheckPass	./internal/execc
 gocyclo	22	execddl	(*DDLExecutor).execAlterTableAlter	./internal/execddl/alter_modify.go
 gocyclo	21	execddl	renameColumnInIndexSQL	./internal/execddl/alter_quotefix.go
 gocyclo	23	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
-gocyclo	44	execddl	renameColumnInTriggerSQL	./internal/execddl/alter_quotefix.go
 gocyclo	21	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocyclo	23	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
 gocyclo	29	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
