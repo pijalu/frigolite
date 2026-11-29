@@ -988,110 +988,17 @@ func (i *Interp) runtimeCompareSQL(rawWord rawWord, localVars map[string]string)
 }
 
 func (i *Interp) cmdDoExecSQL(rawWords []rawWord, localVars map[string]string) error {
-	// Detect a runtime-comparison expectation before substituting words, so
-	// the inner query is not executed offline and its stale TCL result does
-	// not become the expectation.
-	wordList := rawWords[1:]
-	auxSQL := ""
-	compare := false
-	if len(wordList) >= 3 {
-		if aux, ok := i.runtimeCompareSQL(wordList[len(wordList)-1], localVars); ok {
-			auxSQL, compare = aux, true
-			wordList = wordList[:len(wordList)-1]
-		}
-	}
+	wordList, auxSQL, compare := i.doExecSQLComparePrefix(rawWords, localVars)
 	words, _ := i.evalAllWords(wordList, localVars)
-	// Skip optional -db flag
-	idx := 0
-	database := ""
-	if idx+1 < len(words) && words[idx] == "-db" {
-		database = words[idx+1]
-		idx += 2
-	}
-	if idx >= len(words) {
+	database, name, sql, idx, sqlRawIdx, ok := doExecSQLHeader(words)
+	if !ok {
 		return nil
 	}
-	name := words[idx]
-	sql := ""
-	expected := ""
-	expectedExpr := ""
-	idx++
-	sqlRawIdx := idx
-	if idx < len(words) {
-		sql = words[idx]
-		idx++
-	}
-	switch {
-	case compare && isQueryStmt(lastStatement(sql)):
-		expected = "ok"
-	case compare:
-		// Non-query test SQL: keep the TCL substitution value, as before.
-		expected, _ = i.evalWord(rawWords[len(rawWords)-1], localVars)
-		compare = false
-	case idx < len(words):
-		expected = words[idx]
-		// An expectation whose value is only known at run time (a variable
-		// holding a query's rows) is compared at run time.
-		if name, ok := runtimeVarRef(strings.TrimSpace(rawWords[idx+1].Text)); ok && i.dynamicVars[name] {
-			expectedExpr = "$" + name
-			expected = ""
-		} else {
-			expected = stripRuntimeValues(expected)
-		}
-	}
-	// A braced SQL word keeps TCL variables unexpanded; sqlite3 binds them
-	// as named parameters from TCL scope. A bracketed word such as
-	// [subst -novariables {...}] leaves $name references the same way
-	// (rowvalue2.test). Inline resolvable ones as SQL literals (brackets
-	// stay verbatim, preserving JSON arrays).
-	if sqlRawIdx+1 < len(rawWords) && sql != "" {
-		w := rawWords[sqlRawIdx+1]
-		if w.Braced || strings.HasPrefix(strings.TrimSpace(w.Text), "[") {
-			sql = i.bindSQLParams(sql, localVars)
-		}
-	}
-
-	// Determine if it's a query or exec
-	sqlType := "exec"
-	lastStmt := lastStatement(sql)
-	if isQueryStmt(lastStmt) {
-		sqlType = "query"
-	}
-	// Tcl expected value {{}} is a one-element list containing empty text,
-	// distinct from {} (empty result list). Preserve that distinction for
-	// the harness instead of flattening both to the same empty JSON string.
-	if sqlType == "query" && len(rawWords) > 1 && rawWords[len(rawWords)-1].Braced && rawWords[len(rawWords)-1].Text == "{}" {
-		sqlType = "emptytext"
-	}
-
-	stmtType := sqlType
-	aux := ""
-	if compare && sqlType == "query" {
-		stmtType = "compare_query"
-		aux = auxSQL
-	}
-
+	expected, expectedExpr, compare := i.doExecSQLExpectation(rawWords, words, idx, sqlRawIdx, sql, compare, auxSQL, localVars)
+	sql = i.doExecSQLBindParams(rawWords, sqlRawIdx, sql, localVars)
+	stmtType, aux := doExecSQLStmtType(sql, rawWords, compare, auxSQL)
 	name = i.fixTestName(name, localVars)
-	// The current test name is scoped to this command: statements captured
-	// afterwards (outside any do_test) belong to the enclosing setup group.
-	// Leaving it set split e_expr's `parameter_test` trio (prepare in one
-	// test case, step/finalize in another), which made the harness lose the
-	// prepared handle and left the statement open — blocking every later
-	// write with "database is locked".
-	previous := i.curTest
-	i.curTest = name
-	i.stmts = append(i.stmts, Stmt{
-		Type:         stmtType,
-		SQL:          sql,
-		Expected:     expected,
-		ExpectedExpr: expectedExpr,
-		AuxSQL:       aux,
-		TestName:     name,
-		Database:     database,
-		SearchCount:  i.searchCountLabeled,
-		SearchStyle:  i.searchCountStyle(),
-	})
-	i.curTest = previous
+	i.appendExecSQLStmt(name, database, stmtType, sql, expected, expectedExpr, aux)
 	return nil
 }
 

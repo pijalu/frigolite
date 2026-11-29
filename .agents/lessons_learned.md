@@ -3314,3 +3314,8 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   type error in the touched file, gocognit can report bogus `NEW` findings
   for unrelated functions whose calls it can no longer resolve. Fix the
   compile error first, then redo the strict-set comparison.
+- `tools/tclconvert` emits `callbackProcs` in map-iteration order: raw JSON
+  hashes can differ run-to-run even with identical converter source. For
+  converter refactors, compare generated JSON after sorting each
+  `callbackProcs` array; the four-file reorder seen on `cmdDoExecSQL` was
+  nondeterminism, not drift.

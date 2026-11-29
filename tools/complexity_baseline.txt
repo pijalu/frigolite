@@ -58,7 +58,6 @@ gocyclo	17	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	commandSQLite3	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	parseTclFormatSpec	./tools/tclconvert/tcl/interp_cmds.go
-gocyclo	24	tcl	(*Interp).cmdDoExecSQL	./tools/tclconvert/tcl/interp_sql.go
 gocyclo	19	tcl	(*Interp).dbEval	./tools/tclconvert/tcl/interp_sql.go
 gocyclo	18	tcl	(*Interp).PreScanCallbackTargets	./tools/tclconvert/tcl/interp_stmt.go
 gocyclo	16	tcl	tclStringMatch	./tools/tclconvert/tcl/interp_string.go
