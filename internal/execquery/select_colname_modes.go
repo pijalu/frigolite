@@ -468,6 +468,20 @@ func scanSpanIdentStart(raw string, j int) int {
 	if j == 0 {
 		return j
 	}
+	if start, quoted := scanQuotedSpanStart(raw, j); quoted {
+		return start
+	}
+	k := j
+	for k > 0 && isSpanIdentByte(raw[k-1]) {
+		k--
+	}
+	return k
+}
+
+// scanQuotedSpanStart finds the opening quote for a span position inside a
+// quoted identifier. It reports whether the preceding byte opened a quote;
+// an unmatched quote leaves the span starting at j.
+func scanQuotedSpanStart(raw string, j int) (int, bool) {
 	switch raw[j-1] {
 	case '"', '`', ']':
 		open := raw[j-1]
@@ -476,29 +490,25 @@ func scanSpanIdentStart(raw string, j int) int {
 		}
 		for k := j - 1; k >= 0; k-- {
 			if raw[k] == open {
-				return k
+				return k, true
 			}
 		}
-		return j
+		return j, true
 	case '\'':
 		for k := j - 1; k >= 0; k-- {
 			if raw[k] == '\'' {
-				return k
+				return k, true
 			}
 		}
-		return j
+		return j, true
 	}
-	k := j
-	for k > 0 {
-		c := raw[k-1]
-		if c == '_' || c == '$' || c >= 0x80 ||
-			(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
-			k--
-			continue
-		}
-		break
-	}
-	return k
+	return 0, false
+}
+
+// isSpanIdentByte reports whether c can continue an unquoted identifier span.
+func isSpanIdentByte(c byte) bool {
+	return c == '_' || c == '$' || c >= 0x80 ||
+		(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // isSpanSpace reports whether c is span whitespace.
