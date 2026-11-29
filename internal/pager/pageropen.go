@@ -333,74 +333,22 @@ func applyOpenHeader(pr *Pager, headerBuf []byte) {
 func attachWalAtOpen(pr *Pager, cleanPath string) error {
 	// C's pagerOpenWal (pager.c sqlite3PagerOpenWal) needs a VFS with xShm
 	// methods (iVersion >= 2): a WAL-mode database opened through a VFS
-	// without them fails SQLITE_CANTOPEN at the first statement ("unable to
-	// open database file", pager1-21.1's testvfs -noshm / 21.2's
-	// -iversion 1). The refusal is lazy in C — sqlite3_open succeeds, the
-	// pagerOpenWal inside the first read transaction fails — so the open
-	// itself succeeds here and every later page read reports the refusal.
-	// C's bNoShm: the EXCLUSIVE latch routes the attach to the heap
-	// wal-index instead (pager.c:7596 — e_wal 1.1.2's EXCLUSIVE-then-WAL
-	// works); without it the attach declines lazily.
+	// without them fails SQLITE_CANTOPEN at the first statement. C's bNoShm:
+	// the EXCLUSIVE latch routes the attach to the heap wal-index instead
+	// (pager.c:7596), so only the non-latched case is refused lazily.
 	if pr.shmUnavailable && !pr.walExclusiveLatched {
 		pr.walOpenRefused = true
 		return nil
 	}
-	// C's pagerOpenWalIfPresent garbage rule (pager.c:3337, mirrored in
-	// CheckExternalFile's per-statement gate): a "-wal" beside an EMPTY
-	// database is garbage — its frames reference a database that does not
-	// exist. The check must run at OPEN (before the journal_mode switch's
-	// openWal adopts the log): a frames-bearing "-wal" survives a contended
-	// close (the RefCount gate skips the close-time deletion while another
-	// connection is attached) and would otherwise resurrect the old
-	// generation's schema at the next journal_mode=wal (e_walckpt's
-	// per-scenario forcedelete cycles: "table t1 already exists"). A MISSING
-	// main file is the same rule: C's open creates a 0-byte main
-	// (wal4's faultsim restore), whose xFileSize reports 0 pages, so
-	// pagerPagecount's nPage==0 branch deletes the log (pager.c:3348-3351)
-	// before anything reads it — wal4-1.3's "no such table: t1".
-	if fi, err := os.Stat(cleanPath); (err == nil && fi.Size() == 0) || os.IsNotExist(err) {
-		if _, werr := os.Stat(cleanPath + "-wal"); werr == nil && !walIndexLiveEntry(cleanPath) {
-			_ = os.Remove(cleanPath + "-wal")
-			_ = os.Remove(cleanPath + "-shm")
-			return nil
-		}
-	}
-	if _, err := os.Stat(cleanPath + "-wal"); err != nil {
-		// C's lockBtree (btree.c:3329-3352): a NON-EMPTY database whose
-		// header says WAL (read/write version 2/2) is accessed in WAL mode
-		// even when the "-wal" is absent — sqlite3PagerOpenWal CREATES the
-		// log. This keeps journal_mode=wal across close/reopen once the
-		// close deletes the sidecars (sqlite3WalClose's isDelete; the
-		// version bytes stay 2/2 at close — C never resets them there).
-		// Open-time only: the per-statement gate must not re-attach (the
-		// first attempt's per-statement variant cascaded e_walckpt).
-		if len(pr.header) >= 20 && pr.header[18] == 2 && pr.header[19] == 2 && !pr.openedEmpty {
-			if w, werr := openWal(pr, cleanPath, pr.pageSize); werr == nil {
-				pr.wal = w
-				pr.journalMode = "wal"
-				// C opens this WAL at the first schema-needing statement's
-				// parse (btree.c:3337) — AFTER any locking_mode pragma in the
-				// same execsql. The attach ran at open instead, so open the
-				// heap-conversion window (walDataTouched=false): an EXCLUSIVE
-				// latch arriving before the first data-page read converts the
-				// index to the heap form (bNoShm's observable result, e_wal
-				// 2.1.2's {0 1}).
-				pr.walDataTouched = false
-				if n := w.hdr.NPage; n > 0 {
-					pr.numPages = n
-				}
-				pr.header = nil
-				if pr.numPages > 0 {
-					if _, rerr := pr.readPageLocked(1); rerr != nil {
-						return rerr
-					}
-				}
-			}
-		}
+	if walGarbageAtOpen(cleanPath) {
 		return nil
 	}
+	walPath := cleanPath + "-wal"
+	if _, err := os.Stat(walPath); err != nil {
+		return attachWalHeaderMode(pr, cleanPath)
+	}
 	if pr.pageSize == 0 {
-		if wps, ok := readWalPageSize(cleanPath + "-wal"); ok {
+		if wps, ok := readWalPageSize(walPath); ok {
 			pr.pageSize = wps
 		}
 	}
@@ -410,11 +358,45 @@ func attachWalAtOpen(pr *Pager, cleanPath string) error {
 	}
 	pr.wal = w
 	pr.journalMode = "wal"
-	// Adopt the recovered wal-index state: the committed page count comes
-	// from the last commit record (pager.c pagerPagecount reads nPage
-	// from the wal-index when a WAL is open), and page 1 is materialized
-	// through the wal-index read path so the cached header is the
-	// committed image, not a stale main-file one.
+	return adoptOpenedWal(pr, w)
+}
+
+// walGarbageAtOpen removes a sidecar log whose main database is empty or
+// missing (C's pagerOpenWalIfPresent nPage==0 branch).
+func walGarbageAtOpen(cleanPath string) bool {
+	fi, err := os.Stat(cleanPath)
+	if !((err == nil && fi.Size() == 0) || os.IsNotExist(err)) {
+		return false
+	}
+	if _, werr := os.Stat(cleanPath + "-wal"); werr != nil || walIndexLiveEntry(cleanPath) {
+		return false
+	}
+	os.Remove(cleanPath + "-wal")
+	os.Remove(cleanPath + "-shm")
+	return true
+}
+
+// attachWalHeaderMode opens a WAL for a database whose 2/2 header claims WAL
+// even though the sidecar log was deleted at close.
+func attachWalHeaderMode(pr *Pager, cleanPath string) error {
+	if len(pr.header) < 20 || pr.header[18] != 2 || pr.header[19] != 2 || pr.openedEmpty {
+		return nil
+	}
+	w, err := openWal(pr, cleanPath, pr.pageSize)
+	if err != nil {
+		return nil
+	}
+	pr.wal = w
+	pr.journalMode = "wal"
+	// The attach ran at open, before any locking_mode pragma in the same
+	// execsql: open the heap-conversion window (walDataTouched=false).
+	pr.walDataTouched = false
+	return adoptOpenedWal(pr, w)
+}
+
+// adoptOpenedWal installs the recovered page count and materializes page 1
+// through the wal-index read path.
+func adoptOpenedWal(pr *Pager, w *walWriter) error {
 	if n := w.hdr.NPage; n > 0 {
 		pr.numPages = n
 	}

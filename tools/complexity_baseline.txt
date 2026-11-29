@@ -7,7 +7,6 @@ gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocognit	34	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
-gocognit	36	pager	attachWalAtOpen	./internal/pager/pageropen.go
 gocognit	35	pager	(*walWriter).checkpoint	./internal/pager/wal.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	frigolite	Open	./frigolite.go
@@ -61,7 +60,6 @@ gocyclo	16	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocyclo	25	pager	hotJournalProbe	./internal/pager/journal.go
 gocyclo	24	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
 gocyclo	19	pager	(*Pager).flushFilePagesLocked	./internal/pager/pagercommit.go
-gocyclo	23	pager	attachWalAtOpen	./internal/pager/pageropen.go
 gocyclo	17	pager	openPager	./internal/pager/pageropen.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
 gocyclo	16	pager	(*walWriter).checkpoint	./internal/pager/wal.go
