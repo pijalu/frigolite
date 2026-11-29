@@ -1,4 +1,3 @@
-gocognit	37	exec	(*Engine).WalCheckpoint	./internal/exec/pragma_state.go
 gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
 gocognit	33	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
 gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
@@ -21,7 +20,6 @@ gocyclo	16	exec	forEachRaiseChild	./internal/exec/engine_raise_check.go
 gocyclo	22	exec	(*Engine).CrossConnLockError	./internal/exec/locks.go
 gocyclo	19	exec	(*Engine).lockingModeSetAll	./internal/exec/pragma_state.go
 gocyclo	18	exec	(*Engine).lockingModeSetOne	./internal/exec/pragma_state.go
-gocyclo	25	exec	(*Engine).WalCheckpoint	./internal/exec/pragma_state.go
 gocyclo	17	exec	(*Engine).materializePragmaStats	./internal/exec/pragma_table.go
 gocyclo	22	execddl	(*DDLExecutor).execAlterTableAlter	./internal/execddl/alter_modify.go
 gocyclo	21	execddl	renameColumnInIndexSQL	./internal/execddl/alter_quotefix.go

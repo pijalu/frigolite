@@ -449,36 +449,60 @@ func (e *Engine) currentLockingMode(schema string) string {
 // PASSIVE / FULL keep the committed frames on disk; RESTART / TRUNCATE
 // fold the frames and reset the -wal to its header.
 func (e *Engine) WalCheckpoint(schema, value string) *execpragma.Result {
-	// main.c sqlite3_wal_checkpoint_v2: a zDb that names no attached
-	// database returns SQLITE_ERROR ("unknown database: <name>") — the
-	// e_walckpt-1.2.1/2.2.1 notadb cases. pragmaDBCtx falls back to MAIN
-	// for unknown names (other pragmas' tolerance), so the checkpoint
-	// resolves the context itself; an EMPTY schema (the C's NULL zDb)
-	// checkpoints every attached WAL database.
-	var ctx *DatabaseContext
-	if schema == "" {
-		ctx = e.pragmaDBCtx("")
-	} else {
-		switch strings.ToUpper(schema) {
-		case "MAIN":
-			ctx = e.mainDB
-		case "TEMP", "TEMPORARY":
-			ctx = e.getDB("TEMP")
-			if ctx == nil {
-				ctx = e.mainDB
-			}
-		default:
-			ctx = e.getDB(schema)
-			if ctx == nil {
-				return &execpragma.Result{Error: fmt.Errorf("unknown database: %s", schema)}
-			}
-		}
+	ctx, result := e.walCheckpointContext(schema)
+	if result != nil {
+		return result
 	}
 	if ctx == nil || ctx.Pager == nil {
 		// C's sqlite3PagerCheckpoint: pPager->pWal==0 runs nothing and the
 		// pragma's -1 initializers survive ({0 -1 -1}).
 		return &execpragma.Result{Rows: [][]interface{}{{int64(0), int64(-1), int64(-1)}}}
 	}
+	mode := walCheckpointMode(value)
+	// btree.c sqlite3BtreeCheckpoint: `if( pBt->inTransaction!=TRANS_NONE )
+	// rc = SQLITE_LOCKED;` — the checkpoint is not attempted at all, every
+	// mode (NOOP included), BEFORE the pager call.
+	if e.tx.inTransaction {
+		return &execpragma.Result{Error: fmt.Errorf("database table is locked")}
+	}
+	if schema == "" {
+		return e.checkpointAllDatabases(mode)
+	}
+	busy, nLog, nCkpt, err := ctx.Pager.CheckpointMode(mode)
+	if result := e.checkpointErrorResult(err); result != nil {
+		return result
+	}
+	if result := e.checkpointInterruptResult(); result != nil {
+		return result
+	}
+	return walCheckpointResult(busy, nLog, nCkpt)
+}
+
+// walCheckpointContext resolves the pragma's schema argument. A nil result
+// means every attached database; an error result reports an unknown name.
+func (e *Engine) walCheckpointContext(schema string) (*DatabaseContext, *execpragma.Result) {
+	if schema == "" {
+		return e.pragmaDBCtx(""), nil
+	}
+	switch strings.ToUpper(schema) {
+	case "MAIN":
+		return e.mainDB, nil
+	case "TEMP", "TEMPORARY":
+		if ctx := e.getDB("TEMP"); ctx != nil {
+			return ctx, nil
+		}
+		return e.mainDB, nil
+	default:
+		ctx := e.getDB(schema)
+		if ctx == nil {
+			return nil, &execpragma.Result{Error: fmt.Errorf("unknown database: %s", schema)}
+		}
+		return ctx, nil
+	}
+}
+
+// walCheckpointMode maps the pragma's value to the pager checkpoint mode.
+func walCheckpointMode(value string) pager.WalCheckpointMode {
 	mode := pager.WalCkptPassive
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "full":
@@ -490,73 +514,61 @@ func (e *Engine) WalCheckpoint(schema, value string) *execpragma.Result {
 	case "noop":
 		mode = pager.WalCkptNoop
 	}
-	// btree.c sqlite3BtreeCheckpoint: `if( pBt->inTransaction!=TRANS_NONE )
-	// rc = SQLITE_LOCKED;` — the checkpoint is not attempted at all, every
-	// mode (NOOP included), BEFORE the pager call. vdbe.c OP_Checkpoint
-	// aborts on rc!=OK|BUSY, so the statement fails with C's SQLITE_LOCKED
-	// text. The engine's transaction model is global (a BEGIN spans every
-	// attached database — txSnapshots, deferred-FK checks), so one check at
-	// the pragma entry matches C's per-btree refusal exactly for every
-	// fixture shape.
-	if e.tx.inTransaction {
-		return &execpragma.Result{Error: fmt.Errorf("database table is locked")}
-	}
-	if schema == "" {
-		// main.c sqlite3Checkpoint (L2626): a NULL zDb checkpoints every
-		// attached database; the output triple reports the FIRST
-		// checkpointed db's values (the out-params are nulled after the
-		// first iteration), BUSY accumulates across the loop, and a
-		// database with no WAL leaves the initial -1s standing.
-		busy := 0
-		nLog, nCkpt := -1, -1
-		first := true
-		for _, dbCtx := range e.dbList {
-			if dbCtx == nil || dbCtx.Pager == nil {
-				continue
-			}
-			b, l, c, err := dbCtx.Pager.CheckpointMode(mode)
-			if err != nil {
-				// wal.c:2289-2292: the copyback aborts SQLITE_INTERRUPT when
-				// the connection's interrupt flag is observed between page
-				// writes — OP_Checkpoint fails the statement.
-				if errors.Is(err, pager.ErrCheckpointInterrupted) {
-					e.interrupted = false
-					return &execpragma.Result{Error: fmt.Errorf("interrupted")}
-				}
-				return &execpragma.Result{Error: err}
-			}
-			if b != 0 {
-				busy = 1
-			}
-			if first {
-				nLog, nCkpt = l, c
-				first = false
-			}
+	return mode
+}
+
+// checkpointAllDatabases checkpoints every attached database and reports the
+// first database's triple.
+func (e *Engine) checkpointAllDatabases(mode pager.WalCheckpointMode) *execpragma.Result {
+	busy := 0
+	nLog, nCkpt := -1, -1
+	first := true
+	for _, dbCtx := range e.dbList {
+		if dbCtx == nil || dbCtx.Pager == nil {
+			continue
 		}
-		if e.IsInterrupted() {
-			e.interrupted = false
-			return &execpragma.Result{Error: fmt.Errorf("interrupted")}
+		b, l, c, err := dbCtx.Pager.CheckpointMode(mode)
+		if result := e.checkpointErrorResult(err); result != nil {
+			return result
 		}
-		return &execpragma.Result{Rows: [][]interface{}{{
-			int64(busy), int64(nLog), int64(nCkpt),
-		}}}
-	}
-	busy, nLog, nCkpt, err := ctx.Pager.CheckpointMode(mode)
-	if err != nil {
-		if errors.Is(err, pager.ErrCheckpointInterrupted) {
-			e.interrupted = false
-			return &execpragma.Result{Error: fmt.Errorf("interrupted")}
+		if b != 0 {
+			busy = 1
 		}
-		return &execpragma.Result{Error: err}
+		if first {
+			nLog, nCkpt = l, c
+			first = false
+		}
 	}
-	// sqlite3_interrupt() DURING the checkpoint (a fixture xWrite callback
-	// calling it mid-copyback — walvfs-3.1): the checkpoint completes but
-	// the VDBE's opcode loop observes the interrupt at the next opcode and
-	// the statement fails with SQLITE_INTERRUPT, discarding the result row.
-	if e.IsInterrupted() {
+	if result := e.checkpointInterruptResult(); result != nil {
+		return result
+	}
+	return walCheckpointResult(busy, nLog, nCkpt)
+}
+
+// checkpointErrorResult maps a pager checkpoint error to a pragma result.
+func (e *Engine) checkpointErrorResult(err error) *execpragma.Result {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, pager.ErrCheckpointInterrupted) {
 		e.interrupted = false
 		return &execpragma.Result{Error: fmt.Errorf("interrupted")}
 	}
+	return &execpragma.Result{Error: err}
+}
+
+// checkpointInterruptResult reports an interrupt observed after a successful
+// checkpoint (walvfs-3.1's mid-copyback interrupt).
+func (e *Engine) checkpointInterruptResult() *execpragma.Result {
+	if !e.IsInterrupted() {
+		return nil
+	}
+	e.interrupted = false
+	return &execpragma.Result{Error: fmt.Errorf("interrupted")}
+}
+
+// walCheckpointResult renders the checkpoint's busy/log/checkpoint triple.
+func walCheckpointResult(busy, nLog, nCkpt int) *execpragma.Result {
 	return &execpragma.Result{Rows: [][]interface{}{{
 		int64(busy), int64(nLog), int64(nCkpt),
 	}}}
