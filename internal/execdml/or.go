@@ -1059,15 +1059,24 @@ func (e *DMLExecutor) orPlanSelectRows(s *sql.SelectStmt, tableEntry *schema.Ent
 	// rows whose prefix columns match, along with the index key values used
 	// to reproduce the index scan order.
 	matches, beyond := e.collectOrBranchMatches(cursor, branches, tableEntry, colDefs, colIndex)
+	searchDelta := orPlanSearchDelta(branches, matches, beyond)
 
-	// The search counter for the plan SQLite would run (its MULTI-INDEX OR
-	// walks each branch's index): one seek per branch, one successful Next
-	// per consumed entry except the branch range's EOF step, and a second
-	// (blob-pass) seek for each LIKE/GLOB branch (vdbe.c:4973, 6530;
-	// wherecode.c's LIKE loop). A rowid-equality branch runs OP_SeekRowid —
-	// not counted, with no Next loop. The movetos are counted per EMITTED
-	// row in the walk below (C's deferred row fetches fire per arm,
-	// OP_DeferredSeek + the aAltMap redirect, vdbe.c:3022).
+	// Pass 2: walk the branch matches in branch scan order, fetch each
+	// candidate, apply the owning branch's residual WHERE conjuncts, and
+	// dedup with C's RowSetTest placement.
+	outputRefs := orPlanOutputRefs(s, colDefs)
+	needMaps := e.ctx.SelectNeedsRowMaps(s, tableEntry.Name)
+	residualCovers, outputCovers := orPlanCoverage(branches, outputRefs)
+	allRows, allRowMaps, movetos, res := e.orPlanWalkBranchMatches(cursor, branches, matches, s, tableEntry, colDefs, residualCovers, outputCovers, needMaps)
+	if res != nil {
+		return nil, nil, res
+	}
+	e.ctx.IncSearchCount(searchDelta + movetos)
+	return allRows, allRowMaps, nil
+}
+
+// orPlanSearchDelta counts the seeks and Next steps of the plan's OR walks.
+func orPlanSearchDelta(branches []orBranchPlan, matches [][]branchMatch, beyond []bool) int64 {
 	searchDelta := int64(0)
 	for bi, br := range branches {
 		if br.RowidEq != nil {
@@ -1085,73 +1094,38 @@ func (e *DMLExecutor) orPlanSelectRows(s *sql.SelectStmt, tableEntry *schema.Ent
 			searchDelta++ // the blob-pass seek of the LIKE-optimization loop
 		}
 	}
+	return searchDelta
+}
 
-	// Pass 2: walk the branch matches in branch scan order (the order C's
-	// RowSet iterates), fetch each candidate, and apply the OWNING branch's
-	// residual WHERE conjuncts — the terms the plan did not compile into
-	// its seek (C never re-evaluates a consumed constraint per candidate).
-	// The dedup mirrors C's RowSetTest placement: the rowid enters the
-	// rowset only after the arm's residual filter accepts the row, so a
-	// row one arm rejects stays available to a later arm (where7-2.4.1:
-	// `g='rqponml' AND f GLOB 'hijkl*'` rejects row 37, then `b=407`
-	// emits it).
-	outputRefs := orPlanOutputRefs(s, colDefs)
-	movetos := int64(0)
-	needMaps := e.ctx.SelectNeedsRowMaps(s, tableEntry.Name)
-	// C's deferred row fetch (OP_DeferredSeek -> sqlite3VdbeFinishMoveto)
-	// fires at the first table-cursor read of a candidate — at most once
-	// per candidate, since the read positions the cursor. Two read phases
-	// exist per arm: the residual terms (evaluated BEFORE C's RowSetTest,
-	// so rejected and duplicate candidates count) and the output block
-	// (after the RowSetTest, so only emitted rows count). A branch whose
-	// index covers a phase's columns serves it from the index cursor
-	// without the fetch (the aAltMap redirect, vdbe.c:3022); a rowid
-	// branch's cursor is positioned directly and never fetches
-	// (where8-1.10's rejected row 10 counts, its duplicate in 1.4a's GLOB
-	// arm does not).
+// orPlanCoverage records which branches serve residual and output reads from their index.
+func orPlanCoverage(branches []orBranchPlan, outputRefs map[string]bool) ([]bool, []bool) {
 	residualCovers := make([]bool, len(branches))
 	outputCovers := make([]bool, len(branches))
 	for bi := range branches {
 		residualCovers[bi] = orBranchCovers(branches[bi], orBranchResidualRefs(branches[bi]))
 		outputCovers[bi] = orBranchCovers(branches[bi], outputRefs)
 	}
+	return residualCovers, outputCovers
+}
+
+// orPlanWalkBranchMatches fetches, filters and dedups each branch's candidates.
+func (e *DMLExecutor) orPlanWalkBranchMatches(cursor *btree.Cursor, branches []orBranchPlan, matches [][]branchMatch, s *sql.SelectStmt, tableEntry *schema.Entry, colDefs []sql.ColumnDef, residualCovers, outputCovers []bool, needMaps bool) ([][]interface{}, []RowMap, int64, *Result) {
 	var allRows [][]interface{}
 	var allRowMaps []RowMap
+	movetos := int64(0)
 	seen := make(map[int64]bool)
 	seenWR := make(map[string]bool)
 	for bi, br := range branches {
 		ms := matches[bi]
 		sort.Slice(ms, func(i, j int) bool { return compareValueLists(ms[i].key, ms[j].key) < 0 })
 		for _, m := range ms {
-			switch {
-			case br.IsRowidBranch():
-				// the seek positioned the table cursor directly
-			case !residualCovers[bi]:
-				movetos++ // the residual read fetches, even on rejection
-			default:
-				// the output read decides (emitted rows only)
-			}
-			if m.rowID == 0 {
-				if seenWR[m.rawKey] {
-					continue
-				}
-			} else if seen[m.rowID] {
-				continue
-			}
-			row, ok, res := e.fetchOrPlanRow(cursor, m, branches, s, tableEntry, colDefs)
+			row, emit, fetched, res := e.orPlanWalkMatch(cursor, m, br, bi, branches, s, tableEntry, colDefs, residualCovers, outputCovers, seen, seenWR)
 			if res != nil {
-				return nil, nil, res
+				return nil, nil, 0, res
 			}
-			if !ok {
-				continue // the owning branch's residual rejected the row
-			}
-			if m.rowID == 0 {
-				seenWR[m.rawKey] = true
-			} else {
-				seen[m.rowID] = true
-			}
-			if !br.IsRowidBranch() && residualCovers[bi] && !outputCovers[bi] {
-				movetos++ // the output read fetches (the residual did not)
+			movetos += fetched
+			if !emit {
+				continue
 			}
 			allRows = append(allRows, e.ctx.BuildOutputRow(s.Columns, colDefs, row))
 			if needMaps {
@@ -1159,8 +1133,52 @@ func (e *DMLExecutor) orPlanSelectRows(s *sql.SelectStmt, tableEntry *schema.Ent
 			}
 		}
 	}
-	e.ctx.IncSearchCount(searchDelta + movetos)
-	return allRows, allRowMaps, nil
+	return allRows, allRowMaps, movetos, nil
+}
+
+// orPlanWalkMatch processes one candidate and reports whether it is emitted.
+func (e *DMLExecutor) orPlanWalkMatch(cursor *btree.Cursor, m branchMatch, br orBranchPlan, bi int, branches []orBranchPlan, s *sql.SelectStmt, tableEntry *schema.Entry, colDefs []sql.ColumnDef, residualCovers, outputCovers []bool, seen map[int64]bool, seenWR map[string]bool) (RowMap, bool, int64, *Result) {
+	movetos := int64(0)
+	if orPlanResidualFetchNeeded(br, residualCovers[bi]) {
+		movetos++ // the residual read fetches, even on rejection
+	}
+	if orPlanAlreadySeen(m, seen, seenWR) {
+		return nil, false, movetos, nil
+	}
+	row, ok, res := e.fetchOrPlanRow(cursor, m, branches, s, tableEntry, colDefs)
+	if res != nil {
+		return nil, false, 0, res
+	}
+	if !ok {
+		return nil, false, movetos, nil // the owning branch's residual rejected the row
+	}
+	orPlanMarkSeen(m, seen, seenWR)
+	if !br.IsRowidBranch() && residualCovers[bi] && !outputCovers[bi] {
+		movetos++ // the output read fetches (the residual did not)
+	}
+	return row, true, movetos, nil
+}
+
+// orPlanResidualFetchNeeded reports whether the residual read triggers a moveto.
+func orPlanResidualFetchNeeded(br orBranchPlan, covered bool) bool {
+	return !br.IsRowidBranch() && !covered
+}
+
+// orPlanAlreadySeen reports whether the candidate was emitted by an earlier arm.
+func orPlanAlreadySeen(m branchMatch, seen map[int64]bool, seenWR map[string]bool) bool {
+	if m.rowID == 0 {
+		return seenWR[m.rawKey]
+	}
+	return seen[m.rowID]
+}
+
+// orPlanMarkSeen records an emitted candidate in the rowset.
+func orPlanMarkSeen(m branchMatch, seen map[int64]bool, seenWR map[string]bool) {
+	if m.rowID == 0 {
+		seenWR[m.rawKey] = true
+		return
+	}
+	seen[m.rowID] = true
 }
 
 // ExecSelectWithOrPlanRows runs the OR plan and returns the raw branch-order
