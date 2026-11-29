@@ -123,267 +123,271 @@ func (i *Interp) cmdDB(rawWords []rawWord, args []string, localVars map[string]s
 			return err
 		}
 	}
-	switch sub {
-	case "collate":
-		return i.dbCollation(args)
-	case "function", "func":
-		return i.dbFunction(args)
-	case "unlock_notify":
-		// sqlite3_unlock_notify on the MAIN connection (notify1-2.3.6's
-		// `db unlock_notify {lappend lUnlock db}`): the same record the
-		// named-connection dispatch in dispatchCommand makes.
-		step := Stmt{Type: "unlock_notify", TestName: i.curTest}
-		if len(args) > 1 {
-			step.CallbackProcs = i.notifyScriptProcs(args[1])
-			step.FunctionScript = args[1]
-			if i.trackedVars == nil {
-				i.trackedVars = make(map[string]bool)
-			}
-			if i.dynamicVars == nil {
-				i.dynamicVars = make(map[string]bool)
-			}
-			for _, name := range NotifyScriptVarTargets(args[1]) {
-				i.trackedVars[name] = true
-				// A `set NAME <value>` reset before the next callback
-				// run is a runtime_expr (notify1-6.2.1's
-				// `set unlocked 0` must reach the harness).
-				i.dynamicVars[name] = true
-			}
-		}
-		i.stmts = append(i.stmts, step)
-		return nil
-	case "backup":
-		// `db backup FILE` (test1.c's DbBackupCmd over sqlite3_backup_init):
-		// the whole main database backs up into the FILE — a new step; the
-		// harness opens the file as the destination connection and runs the
-		// backup to completion (walbak-4's `db backup test.db2`).
-		if len(args) >= 2 {
-			i.stmts = append(i.stmts, Stmt{
-				Type:     "backup_file",
-				SQL:      args[1],
-				Database: "",
-				TestName: i.curTest,
-			})
-		}
-		return nil
-	case "incrblob":
-		// `db incrblob TABLE COLUMN ROWID` opens a SQLite incremental I/O
-		// handle. The fts3defer3 corruption test writes NUL bytes through it;
-		// capture the handle and emit the equivalent in-place blob overwrite
-		// when the handle closes.
-		if len(args) < 4 {
-			return nil
-		}
-		i.nextFileHandle++
-		handle := fmt.Sprintf("incrblob%d", i.nextFileHandle)
-		i.incrblobWrites[handle] = &tclIncrblobWrite{
-			table:  args[1],
-			column: args[2],
-			rowid:  args[3],
-		}
-		i.vars[""] = handle
-		return nil
-	case "busy":
-		// `db busy [list busy_handler $mode $busy_handler_mode]` — the
-		// connection's busy handler (tclsqlite.c DbBusyHandler): the proc is
-		// invoked with its fixed arguments plus the invocation count, and
-		// the script's integer result 0 retries the lock attempt while a
-		// nonzero result gives up. The fixed words travel with the step;
-		// the harness appends the count and syncs the proc's globals
-		// (busy_handler_counter) back into the runtime set. The [list ...]
-		// word may arrive unevaluated (the bracket form is not expanded
-		// through the generic word evaluation) — strip it and resolve the
-		// loop-bound fixed arguments from the unrolled locals here.
-		if len(args) >= 2 {
-			inner := strings.TrimSpace(args[1])
-			if strings.HasPrefix(inner, "[") && strings.HasSuffix(inner, "]") {
-				inner = strings.TrimSpace(inner[1 : len(inner)-1])
-			}
-			words := strings.Fields(inner)
-			procName := ""
-			fixed := []string{}
-			if len(words) >= 2 && words[0] == "list" {
-				procName = strings.TrimPrefix(words[1], "::")
-				fixed = words[2:]
-			} else if len(words) >= 1 {
-				// An evaluated [list ...] ("busy_handler $mode $bm") whose
-				// $-words were not substituted through the bracket run.
-				procName = strings.TrimPrefix(words[0], "::")
-				fixed = words[1:]
-			}
-			for j, w := range fixed {
-				if strings.HasPrefix(w, "$") {
-					if v, ok := i.getVar(strings.TrimPrefix(w, "$"), localVars); ok {
-						fixed[j] = v
-					}
-				}
-			}
-			if procName != "" && !strings.ContainsAny(procName, "$[") {
-				step := Stmt{
-					Type:         "register_busy_handler",
-					SQL:          strings.Join(fixed, " "),
-					FunctionProc: procName,
-					TestName:     i.curTest,
-				}
-				if proc, ok := i.procs[procName]; ok {
-					step.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
-					i.seedCallbackTargets(proc.Body)
-				}
-				i.stmts = append(i.stmts, step)
-			}
-		}
-		return nil
-	case "wal_hook":
-		// `db wal_hook NAME` (tclsqlite.c DbWalHookCmd): register NAME as the
-		// connection's sqlite3_wal_hook. The proc's CURRENT definition
-		// travels with the step — the corpus redefines my_wal_hook between
-		// registrations (e_walhook's 1.x/2.x/3.x/4.x/5.x/6.x sequence), so
-		// each registration snapshots its moment's body. Registering the
-		// hook also disables the autocheckpoint mechanism (main.c:2484 —
-		// C's sqlite3_wal_hook overwrites the default hook).
-		if len(args) >= 2 {
-			procName := strings.TrimPrefix(strings.TrimSpace(args[1]), "::")
-			if procName != "" && !strings.ContainsAny(procName, "$[") {
-				if i.walHookProcs == nil {
-					i.walHookProcs = make(map[string]bool)
-				}
-				i.walHookProcs[procName] = true
-				step := Stmt{
-					Type:         "register_wal_hook",
-					FunctionProc: procName,
-					TestName:     i.curTest,
-				}
-				if proc, ok := i.procs[procName]; ok {
-					step.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
-					i.seedCallbackTargets(proc.Body)
-				}
-				i.stmts = append(i.stmts, step)
-			}
-		}
-		return nil
-	case "eval":
-		return i.dbEval(rawWords, args, localVars)
-	case "changes":
-		i.vars[""] = "__DB_CHANGES__"
-		return nil
-	case "close":
-		i.stmts = append(i.stmts, Stmt{Type: "close_db", TestName: i.curTest})
-		return nil
-	case "onecolumn":
-		if len(args) >= 2 {
-			sql := args[1]
-			if len(rawWords) >= 3 && rawWords[2].Braced {
-				sql = i.bindSQLParams(sql, localVars)
-			}
-			i.stmts = append(i.stmts, Stmt{
-				Type:     "query",
-				SQL:      sql,
-				TestName: i.curTest,
-			})
-			i.vars[""] = i.markRuntimeValue(&i.stmts[len(i.stmts)-1])
-		}
-		return nil
-	case "one":
-		// db one { SQL } — single-value query used in `set X [db one ...]`
-		// and in do_test bodies (date.test:542, autoinc.test:775).
-		if len(args) >= 2 {
-			sql := args[1]
-			if len(rawWords) >= 3 && rawWords[2].Braced {
-				sql = i.bindSQLParams(sql, localVars)
-			}
-			i.stmts = append(i.stmts, Stmt{
-				Type:     "query",
-				SQL:      sql,
-				TestName: i.curTest,
-			})
-			i.vars[""] = i.markRuntimeValue(&i.stmts[len(i.stmts)-1])
-		}
-		return nil
-	case "null", "nullvalue":
-		// "db nullvalue TOKEN" changes the TCL rendering of SQL NULLs
-		// (tester.tcl); record it so expectations can be matched.
-		if len(args) >= 2 {
-			i.nullToken = args[1]
-			i.stmts = append(i.stmts, Stmt{Type: "nullvalue", SQL: args[1], TestName: i.curTest})
-		}
-		return nil
-	case "transaction":
-		// db transaction { ... } — execute the body
-		if len(rawWords) >= 3 && rawWords[2].Braced {
-			return i.execScript(rawWords[2].Text, localVars)
-		}
-		return nil
-	case "auth":
-		if len(args) >= 2 && args[1] == "authproc" {
-			i.stmts = append(i.stmts, Stmt{Type: "auth_analyze_deny", TestName: i.curTest})
-			return nil
-		}
-		// `db auth <proc>` installs a Tcl authorizer: the proc is called with
-		// (action, arg1, arg2, arg3, arg4) and returns SQLITE_OK /
-		// SQLITE_DENY / SQLITE_IGNORE. The harness runs the proc for every
-		// action, so the proc body travels with the step.
-		if len(args) >= 2 {
-			procName := strings.TrimPrefix(strings.TrimSpace(args[1]), "::")
-			marker := Stmt{Type: "auth_proc", TestName: i.curTest, CallbackVars: cloneTclVars(i.vars)}
-			if proc, ok := i.procs[procName]; ok {
-				marker.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
-				marker.AuthProc = proc.Name
-				marker.FunctionProc = proc.Name
-				marker.FunctionBody = proc.Body
-			}
-			i.trackCallbackVars(marker.CallbackVars, marker.FunctionBody)
-			i.stmts = append(i.stmts, marker)
-		}
-		return nil
-	case "intkey":
-		// db intkey TABLE bool — no-op
-		return nil
-	case "status":
-		// `db status step` / `db status sort` read SQLite's statement-status
-		// counters (SQLITE_STMTSTATUS_FULLSCAN_STEP / _SORT). Two shapes:
-		//
-		// (a) inline in the same do_test body as the query it describes
-		//     (where7.test's count_steps_sort helper:
-		//       set r [lsort -integer [db eval $sql]]
-		//       return "$r scan [db status step] sort [db status sort]"
-		//     ) — the captured query is flagged and the harness appends
-		//     "scan N sort M" to its rendered value.
-		// (b) the body's own command (where.test 1.1.3/1.1.5:
-		//       do_test where-1.1.3 { db status step } {0}
-		//     ) — the body's value IS the counter of the last executed
-		//     statement, so it becomes a db_status step the harness answers
-		//     from the engine counters. Flagging the *previous* test's
-		//     statement here (the old behaviour) corrupted that statement's
-		//     rendering with a counter suffix nobody expected.
-		// (c) inside an if-condition (where.test's cksort variant:
-		//       if {[db status sort]} {set x sort} {set x nosort}
-		//     ) — the sort-marker shape, like sqlite_sort_count: the query
-		//     of the same body carries the marker.
-		if i.condDepth > 0 {
-			if len(i.stmts) > 0 {
-				i.stmts[len(i.stmts)-1].SortMarker = true
-			}
-			return nil
-		}
-		if i.markStmtStatus(sub) {
-			i.statusFlagged = &i.stmts[len(i.stmts)-1]
-			// The marker tells the flagged statement's style detection how
-			// the body value embeds the counters (where7 labels them,
-			// where8 concatenates them bare). sub is "status"; args[1] is
-			// the counter being read.
-			if len(args) >= 2 && args[1] == "sort" {
-				i.vars[""] = stmtStatusSortMarker
-			} else {
-				i.vars[""] = stmtStatusStepMarker
-			}
-		} else if len(args) >= 2 {
-			i.stmts = append(i.stmts, Stmt{Type: "db_status", SQL: args[1], TestName: i.curTest})
-		}
-		return nil
-
+	if handled, err := i.dbHookCommands(sub, args, localVars); handled {
+		return err
+	}
+	if handled, err := i.dbSetupCommands(sub, args); handled {
+		return err
+	}
+	if handled, err := i.dbQueryCommands(sub, rawWords, args, localVars); handled {
+		return err
+	}
+	if handled, err := i.dbStateCommands(sub, rawWords, args); handled {
+		return err
 	}
 	// on_disconnect/cache/... — no-op
 	return nil
+}
+
+// dbHookCommands handles the callback-registration and file-handle subcommands.
+func (i *Interp) dbHookCommands(sub string, args []string, localVars map[string]string) (bool, error) {
+	switch sub {
+	case "unlock_notify":
+		i.dbUnlockNotify(args)
+	case "backup":
+		i.dbBackup(args)
+	case "incrblob":
+		i.dbIncrblob(args)
+	case "busy":
+		i.dbBusy(args, localVars)
+	case "wal_hook":
+		i.dbWalHook(args)
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+// dbSetupCommands handles collation, function, authorizer and NULL rendering.
+func (i *Interp) dbSetupCommands(sub string, args []string) (bool, error) {
+	switch sub {
+	case "collate":
+		return true, i.dbCollation(args)
+	case "function", "func":
+		return true, i.dbFunction(args)
+	case "auth":
+		i.dbAuth(args)
+	case "null", "nullvalue":
+		i.dbNullValue(args)
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+// dbQueryCommands handles eval and single-value/transaction query forms.
+func (i *Interp) dbQueryCommands(sub string, rawWords []rawWord, args []string, localVars map[string]string) (bool, error) {
+	switch sub {
+	case "eval":
+		return true, i.dbEval(rawWords, args, localVars)
+	case "onecolumn", "one":
+		i.dbOneQuery(rawWords, args, localVars)
+	case "transaction":
+		if len(rawWords) >= 3 && rawWords[2].Braced {
+			return true, i.execScript(rawWords[2].Text, localVars)
+		}
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+// dbStateCommands handles connection state and statement-status subcommands.
+func (i *Interp) dbStateCommands(sub string, rawWords []rawWord, args []string) (bool, error) {
+	switch sub {
+	case "changes":
+		i.vars[""] = "__DB_CHANGES__"
+	case "close":
+		i.stmts = append(i.stmts, Stmt{Type: "close_db", TestName: i.curTest})
+	case "intkey":
+		// db intkey TABLE bool — no-op
+	case "status":
+		i.dbStatus(rawWords, args)
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+// dbUnlockNotify records the MAIN connection's unlock_notify callback and
+// promotes its script's variable targets to runtime state.
+func (i *Interp) dbUnlockNotify(args []string) {
+	// sqlite3_unlock_notify on the MAIN connection (notify1-2.3.6's
+	// `db unlock_notify {lappend lUnlock db}`): the same record the
+	// named-connection dispatch in dispatchCommand makes.
+	step := Stmt{Type: "unlock_notify", TestName: i.curTest}
+	if len(args) > 1 {
+		step.CallbackProcs = i.notifyScriptProcs(args[1])
+		step.FunctionScript = args[1]
+		if i.trackedVars == nil {
+			i.trackedVars = make(map[string]bool)
+		}
+		if i.dynamicVars == nil {
+			i.dynamicVars = make(map[string]bool)
+		}
+		for _, name := range NotifyScriptVarTargets(args[1]) {
+			i.trackedVars[name] = true
+			i.dynamicVars[name] = true
+		}
+	}
+	i.stmts = append(i.stmts, step)
+}
+
+// dbBackup emits a whole-database backup step to the named file.
+func (i *Interp) dbBackup(args []string) {
+	if len(args) >= 2 {
+		i.stmts = append(i.stmts, Stmt{
+			Type:     "backup_file",
+			SQL:      args[1],
+			Database: "",
+			TestName: i.curTest,
+		})
+	}
+}
+
+// dbIncrblob opens an incremental-I/O handle for a later in-place write.
+func (i *Interp) dbIncrblob(args []string) {
+	if len(args) < 4 {
+		return
+	}
+	i.nextFileHandle++
+	handle := fmt.Sprintf("incrblob%d", i.nextFileHandle)
+	i.incrblobWrites[handle] = &tclIncrblobWrite{
+		table:  args[1],
+		column: args[2],
+		rowid:  args[3],
+	}
+	i.vars[""] = handle
+}
+
+// dbBusy parses a busy-handler script and registers its proc with fixed args.
+func (i *Interp) dbBusy(args []string, localVars map[string]string) {
+	if len(args) < 2 {
+		return
+	}
+	inner := strings.TrimSpace(args[1])
+	if strings.HasPrefix(inner, "[") && strings.HasSuffix(inner, "]") {
+		inner = strings.TrimSpace(inner[1 : len(inner)-1])
+	}
+	procName, fixed := dbBusyProcWords(inner)
+	for j, w := range fixed {
+		if strings.HasPrefix(w, "$") {
+			if v, ok := i.getVar(strings.TrimPrefix(w, "$"), localVars); ok {
+				fixed[j] = v
+			}
+		}
+	}
+	if procName == "" || strings.ContainsAny(procName, "$[") {
+		return
+	}
+	step := Stmt{
+		Type:         "register_busy_handler",
+		SQL:          strings.Join(fixed, " "),
+		FunctionProc: procName,
+		TestName:     i.curTest,
+	}
+	if proc, ok := i.procs[procName]; ok {
+		step.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
+		i.seedCallbackTargets(proc.Body)
+	}
+	i.stmts = append(i.stmts, step)
+}
+
+// dbBusyProcWords resolves the proc name and fixed arguments of a busy script.
+func dbBusyProcWords(inner string) (string, []string) {
+	words := strings.Fields(inner)
+	if len(words) >= 2 && words[0] == "list" {
+		return strings.TrimPrefix(words[1], "::"), words[2:]
+	}
+	if len(words) >= 1 {
+		// An evaluated [list ...] whose $-words were not substituted.
+		return strings.TrimPrefix(words[0], "::"), words[1:]
+	}
+	return "", nil
+}
+
+// dbWalHook registers the current WAL-hook proc body as a runtime step.
+func (i *Interp) dbWalHook(args []string) {
+	if len(args) < 2 {
+		return
+	}
+	procName := strings.TrimPrefix(strings.TrimSpace(args[1]), "::")
+	if procName == "" || strings.ContainsAny(procName, "$[") {
+		return
+	}
+	if i.walHookProcs == nil {
+		i.walHookProcs = make(map[string]bool)
+	}
+	i.walHookProcs[procName] = true
+	step := Stmt{Type: "register_wal_hook", FunctionProc: procName, TestName: i.curTest}
+	if proc, ok := i.procs[procName]; ok {
+		step.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
+		i.seedCallbackTargets(proc.Body)
+	}
+	i.stmts = append(i.stmts, step)
+}
+
+// dbAuth installs a Tcl authorizer or records the authproc deny marker.
+func (i *Interp) dbAuth(args []string) {
+	if len(args) >= 2 && args[1] == "authproc" {
+		i.stmts = append(i.stmts, Stmt{Type: "auth_analyze_deny", TestName: i.curTest})
+		return
+	}
+	if len(args) < 2 {
+		return
+	}
+	procName := strings.TrimPrefix(strings.TrimSpace(args[1]), "::")
+	marker := Stmt{Type: "auth_proc", TestName: i.curTest, CallbackVars: cloneTclVars(i.vars)}
+	if proc, ok := i.procs[procName]; ok {
+		marker.CallbackProcs = []Proc{{Name: proc.Name, Args: proc.Args, Body: proc.Body}}
+		marker.AuthProc = proc.Name
+		marker.FunctionProc = proc.Name
+		marker.FunctionBody = proc.Body
+	}
+	i.trackCallbackVars(marker.CallbackVars, marker.FunctionBody)
+	i.stmts = append(i.stmts, marker)
+}
+
+// dbNullValue records the TCL rendering token for SQL NULLs.
+func (i *Interp) dbNullValue(args []string) {
+	if len(args) >= 2 {
+		i.nullToken = args[1]
+		i.stmts = append(i.stmts, Stmt{Type: "nullvalue", SQL: args[1], TestName: i.curTest})
+	}
+}
+
+// dbOneQuery emits `db one` / `db onecolumn` as a runtime-valued query.
+func (i *Interp) dbOneQuery(rawWords []rawWord, args []string, localVars map[string]string) {
+	if len(args) < 2 {
+		return
+	}
+	sql := args[1]
+	if len(rawWords) >= 3 && rawWords[2].Braced {
+		sql = i.bindSQLParams(sql, localVars)
+	}
+	i.stmts = append(i.stmts, Stmt{Type: "query", SQL: sql, TestName: i.curTest})
+	i.vars[""] = i.markRuntimeValue(&i.stmts[len(i.stmts)-1])
+}
+
+// dbStatus handles the three statement-status shapes: condition markers,
+// inline flags on the preceding query and standalone counter steps.
+func (i *Interp) dbStatus(rawWords []rawWord, args []string) {
+	if i.condDepth > 0 {
+		if len(i.stmts) > 0 {
+			i.stmts[len(i.stmts)-1].SortMarker = true
+		}
+		return
+	}
+	if i.markStmtStatus("status") {
+		i.statusFlagged = &i.stmts[len(i.stmts)-1]
+		if len(args) >= 2 && args[1] == "sort" {
+			i.vars[""] = stmtStatusSortMarker
+		} else {
+			i.vars[""] = stmtStatusStepMarker
+		}
+	} else if len(args) >= 2 {
+		i.stmts = append(i.stmts, Stmt{Type: "db_status", SQL: args[1], TestName: i.curTest})
+	}
 }
 
 // markStmtStatus flags the most recently captured statement so the harness
