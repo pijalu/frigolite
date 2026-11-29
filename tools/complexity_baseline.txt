@@ -119,7 +119,6 @@ gocyclo	16	pager	(*walWriter).checkpoint	./internal/pager/wal.go
 gocyclo	18	pager	(*walWriter).walIndexRecoverRead	./internal/pager/walrecover.go
 gocyclo	16	vtab	moduleCommandWords	./internal/vtab/tclcmd_callback.go
 gocyclo	16	frigolite	collectStmtReadTables	./stmt.go
-gocyclo	61	main	groupToTestCase	./tools/tclconvert/main.go
 gocyclo	18	main	processTestFile	./tools/tclconvert/main.go
 gocyclo	17	tcl	(*Interp).rewriteEmbeddedQueryExpr	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go

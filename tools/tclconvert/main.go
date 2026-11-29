@@ -480,12 +480,40 @@ type stmtGroup struct {
 	stmts     []tcl.Stmt
 }
 
+// keptEmptySQLStepTypes are marker steps retained even without SQL text.
+var keptEmptySQLStepTypes = map[string]bool{
+	"runtime_loop": true, "runtime_list": true, "drop_all_indexes": true,
+	"register_function": true, "register_collation": true, "delete_collation": true,
+	"runtime_var": true, "register_echo_module": true, "register_tcl_module": true,
+	"register_test_funcs": true, "defensive": true, "auth_analyze_deny": true,
+	"auth_proc": true, "close_db": true, "reopen_db": true, "open_empty_db": true,
+	"open_named_db": true, "close_named_db": true, "nullvalue": true,
+	"set_current_time": true, "set_limit": true, "alter_table": true,
+	"header_format": true, "write_file": true, "copy_file": true,
+	"prepare_stmt": true, "stmt_step": true, "stmt_reset": true,
+	"stmt_finalize": true, "stmt_column_name": true, "runtime_assert": true,
+	"db_status": true, "runtime_var_reset": true, "xferopt_reset": true,
+	"cacheflush": true, "unlock_notify": true, "eval_script": true,
+	"enable_shared_cache": true, "runtime_expr": true, "register_testvfs": true,
+	"testvfs_config": true, "register_rtgeom": true, "rtgeom_proc": true,
+	"register_busy_handler": true, "register_wal_hook": true, "backup_file": true,
+	"backup_db": true, "faultsim_test": true, "faultsim_save": true,
+	"faultsim_save_close": true, "faultsim_restore": true, "faultsim_restore_reopen": true,
+	"file_attr": true, "capi_db_readonly": true, "capi_db_status": true,
+	"update_hook": true, "explain_rows": true, "runtime_var_unset": true,
+}
+
+// keepGroupStep reports whether a converted step belongs in the fixture.
+func keepGroupStep(step TestStep) bool {
+	return step.SQL != "" || keptEmptySQLStepTypes[step.Type]
+}
+
 // groupToTestCase converts a statement group to a TestCase.
 func groupToTestCase(g *stmtGroup) TestCase {
 	tc := TestCase{Name: tcl.StripRuntimeValues(g.name)}
 	for _, s := range g.stmts {
 		step := stepFromStmt(s)
-		if step.SQL != "" || step.Type == "runtime_loop" || step.Type == "runtime_list" || step.Type == "drop_all_indexes" || step.Type == "register_function" || step.Type == "register_collation" || step.Type == "delete_collation" || step.Type == "runtime_var" || step.Type == "register_echo_module" || step.Type == "register_tcl_module" || step.Type == "register_test_funcs" || step.Type == "defensive" || step.Type == "auth_analyze_deny" || step.Type == "auth_proc" || step.Type == "close_db" || step.Type == "reopen_db" || step.Type == "open_empty_db" || step.Type == "open_named_db" || step.Type == "close_named_db" || step.Type == "nullvalue" || step.Type == "set_current_time" || step.Type == "set_limit" || step.Type == "alter_table" || step.Type == "header_format" || step.Type == "write_file" || step.Type == "copy_file" || step.Type == "prepare_stmt" || step.Type == "stmt_step" || step.Type == "stmt_reset" || step.Type == "stmt_finalize" || step.Type == "stmt_column_name" || step.Type == "runtime_assert" || step.Type == "db_status" || step.Type == "runtime_var_reset" || step.Type == "xferopt_reset" || step.Type == "cacheflush" || step.Type == "unlock_notify" || step.Type == "eval_script" || step.Type == "enable_shared_cache" || step.Type == "runtime_expr" || step.Type == "register_testvfs" || step.Type == "testvfs_config" || step.Type == "register_rtgeom" || step.Type == "rtgeom_proc" || step.Type == "register_busy_handler" || step.Type == "register_wal_hook" || step.Type == "backup_file" || step.Type == "backup_db" || step.Type == "faultsim_test" || step.Type == "faultsim_save" || step.Type == "faultsim_save_close" || step.Type == "faultsim_restore" || step.Type == "faultsim_restore_reopen" || step.Type == "file_attr" || step.Type == "capi_db_readonly" || step.Type == "capi_db_status" || step.Type == "update_hook" || step.Type == "explain_rows" || step.Type == "runtime_var_unset" {
+		if keepGroupStep(step) {
 			tc.Steps = append(tc.Steps, step)
 		}
 	}
