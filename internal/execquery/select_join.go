@@ -596,23 +596,42 @@ func (e *SelectEngine) materializeTableJoin(s *sql.SelectStmt, join sql.JoinClau
 // Native rowids back <table>.rowid references in the residual WHERE
 // (unionvtab.test 5.3: cc.rowid>c4.rowid), like the eponymous path.
 func (e *SelectEngine) materializeVirtualTableJoin(s *sql.SelectStmt, join sql.JoinClause, tableEntry *schema.Entry, tableName string, currentMaps []RowMap) ([]RowMap, []sql.ColumnDef, string, []int, error) {
-	if ftsTable, ok := e.ctx.FTSTables()[tableEntry.Name]; ok {
-		rightDefs := e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL)
-		return e.ftsJoinRowMaps(ftsTable, rightDefs, tableName), rightDefs, tableName, nil, nil
-	}
-	if t5, ok := e.ctx.FTS5Tables()[tableEntry.Name]; ok {
-		rightDefs := e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL)
-		rowids, allRows, err := fts5ScanRows(t5, rightDefs, nil)
+	if maps, defs, handled, err := e.materializeFTSJoin(tableEntry, tableName); handled {
 		if err != nil {
 			return nil, nil, "", nil, err
 		}
-		maps := buildMaterializedRowMaps(&sql.SelectStmt{From: sql.TableRef{Name: tableName}}, rightDefs, allRows, rowids)
-		return maps, rightDefs, tableName, nil, nil
+		return maps, defs, tableName, nil, nil
 	}
 	outerRows := currentMaps
 	if join.On == nil || len(outerRows) == 0 {
 		outerRows = []RowMap{nil}
 	}
+	return e.materializeCreatedVTabJoinRows(s, join, tableEntry, tableName, outerRows)
+}
+
+// materializeFTSJoin handles the FTS3/4 and FTS5 virtual-table fast paths.
+func (e *SelectEngine) materializeFTSJoin(tableEntry *schema.Entry, tableName string) ([]RowMap, []sql.ColumnDef, bool, error) {
+	if ftsTable, ok := e.ctx.FTSTables()[tableEntry.Name]; ok {
+		rightDefs := e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL)
+		return e.ftsJoinRowMaps(ftsTable, rightDefs, tableName), rightDefs, true, nil
+	}
+	if t5, ok := e.ctx.FTS5Tables()[tableEntry.Name]; ok {
+		rightDefs := e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL)
+		rowids, allRows, err := fts5ScanRows(t5, rightDefs, nil)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		maps := buildMaterializedRowMaps(&sql.SelectStmt{From: sql.TableRef{Name: tableName}}, rightDefs, allRows, rowids)
+		return maps, rightDefs, true, nil
+	}
+	return nil, nil, false, nil
+}
+
+// materializeCreatedVTabJoinRows scans a created vtab once per outer row.
+func (e *SelectEngine) materializeCreatedVTabJoinRows(
+	s *sql.SelectStmt, join sql.JoinClause, tableEntry *schema.Entry,
+	tableName string, outerRows []RowMap,
+) ([]RowMap, []sql.ColumnDef, string, []int, error) {
 	var defs []sql.ColumnDef
 	var rightMaps []RowMap
 	var corrLeftIdx []int
@@ -620,51 +639,92 @@ func (e *SelectEngine) materializeVirtualTableJoin(s *sql.SelectStmt, join sql.J
 	for leftIndex, outer := range outerRows {
 		var residual sql.Expr
 		callPlanAware := false
-		opts := e.vtabScanOptions(s)
-		opts.JoinOn = join.On
-		opts.TableName = tableName
-		opts.OuterRow = outer
-		opts.Residual = &residual
-		if strings.EqualFold(join.JoinType, "LEFT") {
-			opts.LeftJoinInner = true
-		}
-		if join.On != nil {
-			opts.JoinPlanAware = &callPlanAware
-		}
-		curDefs, rows, rowids, err, ok := e.ctx.MaterializeCreatedVTab(tableEntry.Name, opts)
-		if !ok {
-			return nil, nil, "", nil, fmt.Errorf("no such table: %s", tableEntry.Name)
-		}
+		curDefs, rows, rowids, err := e.materializeVTabJoinOuter(
+			s, join, tableEntry.Name, tableName, outer, &residual, &callPlanAware)
 		if err != nil {
 			return nil, nil, "", nil, err
 		}
 		if defs == nil {
 			defs = curDefs
 		}
-		if join.On != nil && leftIndex == 0 {
-			joinPlanAware = callPlanAware
-			if joinPlanAware {
-				corrLeftIdx = make([]int, 0)
-			}
-		}
+		joinPlanAware, corrLeftIdx = updateVTabJoinPlan(
+			join.On != nil, leftIndex, callPlanAware, joinPlanAware, corrLeftIdx)
 		if residual != nil {
 			s.Where = residual
 		}
-		maps := buildScanRowMaps(rows, curDefs, tableName)
-		for i := range maps {
-			if i < len(rowids) {
-				maps[i]["rowid"] = rowids[i]
-			}
-			rightMaps = append(rightMaps, maps[i])
-			if joinPlanAware {
-				corrLeftIdx = append(corrLeftIdx, leftIndex)
-			}
-		}
+		rightMaps, corrLeftIdx = appendVTabJoinRows(rightMaps, corrLeftIdx, rows, rowids, curDefs, tableName, joinPlanAware, leftIndex)
 		if join.On != nil && !joinPlanAware {
 			break
 		}
 	}
 	return rightMaps, defs, tableName, corrLeftIdx, nil
+}
+
+// materializeVTabJoinOuter scans the created vtab for one join outer row.
+func (e *SelectEngine) materializeVTabJoinOuter(
+	s *sql.SelectStmt, join sql.JoinClause, name, tableName string, outer RowMap,
+	residual *sql.Expr, callPlanAware *bool,
+) ([]sql.ColumnDef, [][]interface{}, []int64, error) {
+	opts := e.joinVtabScanOptions(s, join, tableName, outer, residual, callPlanAware)
+	defs, rows, rowids, err, ok := e.ctx.MaterializeCreatedVTab(name, opts)
+	if !ok {
+		return nil, nil, nil, fmt.Errorf("no such table: %s", name)
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return defs, rows, rowids, nil
+}
+
+// updateVTabJoinPlan records the first outer row's plan-aware result.
+func updateVTabJoinPlan(
+	hasJoinOn bool, leftIndex int, callPlanAware, joinPlanAware bool, corrLeftIdx []int,
+) (bool, []int) {
+	if hasJoinOn && leftIndex == 0 {
+		joinPlanAware = callPlanAware
+		if joinPlanAware {
+			corrLeftIdx = make([]int, 0)
+		}
+	}
+	return joinPlanAware, corrLeftIdx
+}
+
+// joinVtabScanOptions configures a created-vtab scan for one join outer row.
+func (e *SelectEngine) joinVtabScanOptions(
+	s *sql.SelectStmt, join sql.JoinClause, tableName string, outer RowMap,
+	residual *sql.Expr, callPlanAware *bool,
+) VtabScanOptions {
+	opts := e.vtabScanOptions(s)
+	opts.JoinOn = join.On
+	opts.TableName = tableName
+	opts.OuterRow = outer
+	opts.Residual = residual
+	if strings.EqualFold(join.JoinType, "LEFT") {
+		opts.LeftJoinInner = true
+	}
+	if join.On != nil {
+		opts.JoinPlanAware = callPlanAware
+	}
+	return opts
+}
+
+// appendVTabJoinRows appends a created-vtab scan's rows and, when the instance
+// is join-plan-aware, their outer-row provenance.
+func appendVTabJoinRows(
+	rightMaps []RowMap, corrLeftIdx []int, rows [][]interface{}, rowids []int64,
+	defs []sql.ColumnDef, tableName string, joinPlanAware bool, leftIndex int,
+) ([]RowMap, []int) {
+	maps := buildScanRowMaps(rows, defs, tableName)
+	for i := range maps {
+		if i < len(rowids) {
+			maps[i]["rowid"] = rowids[i]
+		}
+		rightMaps = append(rightMaps, maps[i])
+		if joinPlanAware {
+			corrLeftIdx = append(corrLeftIdx, leftIndex)
+		}
+	}
+	return rightMaps, corrLeftIdx
 }
 
 // scanRealTableJoinRows scans all rows from a real table's b-tree into RowMaps
