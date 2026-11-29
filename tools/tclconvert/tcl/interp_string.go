@@ -334,49 +334,61 @@ func tclIsWellFormedList(s string) bool {
 		}
 		switch s[pos] {
 		case '{':
-			depth := 1
-			i := pos + 1
-			for i < len(s) {
-				if s[i] == '\\' {
-					i += 2
-					continue
-				}
-				if s[i] == '{' {
-					depth++
-				} else if s[i] == '}' {
-					depth--
-					if depth == 0 {
-						break
-					}
-				}
-				i++
-			}
-			if depth != 0 {
+			end, ok := tclWellFormedBraceEnd(s, pos)
+			if !ok {
 				return false
 			}
-			pos = i + 1
+			pos = end
 		case '"':
-			i := pos + 1
-			closed := false
-			for i < len(s) {
-				if s[i] == '\\' {
-					i += 2
-					continue
-				}
-				if s[i] == '"' {
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
+			end, ok := tclWellFormedQuoteEnd(s, pos)
+			if !ok {
 				return false
 			}
-			pos = i + 1
+			pos = end
 		default:
 			_, pos = readListPlain(s, pos)
 		}
 	}
+}
+
+// tclWellFormedBraceEnd reports the end of a braced list element and whether
+// its braces are balanced.
+func tclWellFormedBraceEnd(s string, pos int) (int, bool) {
+	depth := 1
+	i := pos + 1
+	for i < len(s) {
+		if s[i] == '\\' {
+			i += 2
+			continue
+		}
+		if s[i] == '{' {
+			depth++
+		} else if s[i] == '}' {
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+		i++
+	}
+	return 0, false
+}
+
+// tclWellFormedQuoteEnd reports the end of a quoted list element and whether
+// its closing quote is present.
+func tclWellFormedQuoteEnd(s string, pos int) (int, bool) {
+	i := pos + 1
+	for i < len(s) {
+		if s[i] == '\\' {
+			i += 2
+			continue
+		}
+		if s[i] == '"' {
+			return i + 1, true
+		}
+		i++
+	}
+	return 0, false
 }
 
 // stringReplace implements `string replace str first last ?newstring?`. Tcl's

@@ -25,7 +25,6 @@ gocognit	38	tcl	commandDoSelectTests	./tools/tclconvert/tcl/interp_cmds.go
 gocognit	36	tcl	commandLSort	./tools/tclconvert/tcl/interp_sort.go
 gocognit	34	tcl	(*Interp).stmtCollectWhileShape	./tools/tclconvert/tcl/interp_stmt.go
 gocognit	34	tcl	ScriptVarReads	./tools/tclconvert/tcl/interp_stmt.go
-gocognit	39	tcl	tclIsWellFormedList	./tools/tclconvert/tcl/interp_string.go
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	23	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_index_balance_cascade.go
 gocyclo	22	btree	(*BTree).balanceIndexInteriorSplit	./internal/btree/btree_index_balance_interior.go
