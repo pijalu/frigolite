@@ -277,6 +277,7 @@ func playbackHotJournalLocked(p *Pager, pages []JournalPage, hdr JournalHeader, 
 			}
 			copy(p.header, jp.Data[:HeaderSize])
 			p.invalidateCookieCacheLocked()
+			p.invalidateFreelistSetLocked()
 		}
 	}
 	// pager_reset: the cache must not serve pre-playback images of pages the

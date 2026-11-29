@@ -104,6 +104,12 @@ func (p *Pager) readFreelistTrunkLocked(pgno uint32) (freelistTrunk, bool) {
 
 // writeFreelistTrunkLocked writes the trunk's next/leaves fields back to
 // its page (journal first). Caller holds p.mu.
+//
+// The writer itself applies NO freelist-set delta: membership changes only
+// when a page enters or leaves the chain, and the callers that move one
+// (FreePage, the allocation pops) apply their own exact delta via
+// freelistSetAddLocked/freelistSetRemoveLocked. A caller that mutates the
+// chain without a delta corrupts IsPageOnFreelist's answer.
 func (p *Pager) writeFreelistTrunkLocked(t freelistTrunk) {
 	p.journalPageBeforeLocked(t.pgno)
 	pg, err := p.readPageLocked(t.pgno)
@@ -123,7 +129,6 @@ func (p *Pager) writeFreelistTrunkLocked(t freelistTrunk) {
 		}
 		binary.BigEndian.PutUint32(pg.Data[off:off+4], leaf)
 	}
-	p.invalidateFreelistSetLocked()
 	// Zero out any remaining leaf slots so a popped leaf's number
 	// is not left in the page buffer (btree.c freePage2 line 6850
 	// zeros the slot explicitly when a leaf is consumed). The chain
@@ -224,12 +229,12 @@ func (p *Pager) allocateFreelistLocked() uint32 {
 	p.journalPageBeforeLocked(1)
 	binary.BigEndian.PutUint32(p.header[36:40], n-1)
 	p.mirrorHeaderToPage1Locked()
-	p.invalidateFreelistSetLocked()
 	if len(t.leaves) == 0 {
 		// k == 0 && !searchList: extract the trunk page itself.
 		p.journalPageBeforeLocked(t.pgno)
 		binary.BigEndian.PutUint32(p.header[32:36], t.next)
 		p.mirrorHeaderToPage1Locked()
+		p.freelistSetRemoveLocked(t.pgno)
 		return t.pgno
 	}
 	// k > 0: extract leaf[closest=0]; the LAST leaf moves into slot 0
@@ -240,6 +245,7 @@ func (p *Pager) allocateFreelistLocked() uint32 {
 	}
 	t.leaves = t.leaves[:len(t.leaves)-1]
 	p.writeFreelistTrunkLocked(t)
+	p.freelistSetRemoveLocked(popped)
 	// A crafted or stale leaf entry may point past the current database
 	// size. Handing the page out grows the database: the page becomes part
 	// of the transaction's image and the file extends when it is flushed
@@ -305,6 +311,7 @@ func (p *Pager) allocTrunkTargetLocked(cur, prev uint32, t freelistTrunk, n uint
 		// the chain at prev: prev.next (or header[32] when no prev)
 		// becomes t.next. The popped trunk page is now reused.
 		p.unlinkTrunkLocked(prev, t)
+		p.freelistSetRemoveLocked(cur)
 	} else {
 		// k>0: promote leaf[0] to a new trunk carrying the
 		// remaining k-1 leaves. Then update the chain head
@@ -340,6 +347,10 @@ func (p *Pager) allocTrunkTargetLocked(cur, prev uint32, t freelistTrunk, n uint
 			p.writeFreelistTrunkLocked(pt)
 		}
 	}
+	// The old trunk page leaves the chain in both branches (k==0 spliced
+	// out, k>0 replaced by the promoted first leaf as the new head);
+	// leaf[0] stays on the freelist as the new trunk.
+	p.freelistSetRemoveLocked(cur)
 	return cur
 }
 
@@ -356,10 +367,10 @@ func (p *Pager) allocLeafMatchLocked(t freelistTrunk, nearby, n uint32, le bool)
 		p.journalPageBeforeLocked(1)
 		binary.BigEndian.PutUint32(p.header[36:40], n-1)
 		p.mirrorHeaderToPage1Locked()
-		p.invalidateFreelistSetLocked()
 		t.leaves[i] = t.leaves[len(t.leaves)-1]
 		t.leaves = t.leaves[:len(t.leaves)-1]
 		p.writeFreelistTrunkLocked(t)
+		p.freelistSetRemoveLocked(leaf)
 		return true, leaf
 	}
 	return false, 0
@@ -421,6 +432,7 @@ func (p *Pager) FreePage(pageNum uint32) error {
 		p.header = make([]byte, HeaderSize)
 		copy(p.header, storage.DefaultHeader(p.pageSize).Encode())
 		p.invalidateCookieCacheLocked()
+		p.invalidateFreelistSetLocked()
 	}
 	if err := p.openRollbackJournalLocked(); err != nil {
 		return err
@@ -431,7 +443,7 @@ func (p *Pager) FreePage(pageNum uint32) error {
 	p.journalPageBeforeLocked(pageNum)
 	nFree := binary.BigEndian.Uint32(p.header[36:40])
 	binary.BigEndian.PutUint32(p.header[36:40], nFree+1)
-	p.invalidateFreelistSetLocked()
+	p.freelistSetAddLocked(pageNum)
 	if p.freeLeafAddLocked(pageNum, nFree) {
 		return nil
 	}
@@ -535,6 +547,14 @@ func IsPageOnFreelist(p *Pager, pgno uint32) bool {
 // chainContainsLocked walks (trunk + leaf pages, unreadable trunk ends the
 // walk); cycle- and count-bounded so a corrupt chain cannot spin the
 // rebuild. Caller holds p.mu (write lock).
+//
+// Invariant: a non-nil freeSet exactly names the pages reachable from the
+// current on-disk chain. Every chain mutation either applies its exact
+// delta (freelistSetAddLocked/freelistSetRemoveLocked — the bulk-delete
+// path queries membership per freed page, and a rebuild per mutation makes
+// that O(freelist²) page reads) or nils the set (invalidateFreelistSetLocked).
+// Header restores (ROLLBACK, snapshot, deserialize, external change) always
+// invalidate: the restored chain is not the one the set describes.
 func (p *Pager) freelistSetLocked() map[uint32]struct{} {
 	if p.freeSet != nil {
 		return p.freeSet
@@ -546,6 +566,26 @@ func (p *Pager) freelistSetLocked() map[uint32]struct{} {
 	}
 	p.freeSet = out
 	return out
+}
+
+// freelistSetAddLocked adds pgno to the memoized freelist set after a chain
+// mutation names a new free page (FreePage). A nil set means the membership
+// is unknown and the next membership query rebuilds from the chain, so the
+// add is a no-op. Caller holds p.mu (write lock).
+func (p *Pager) freelistSetAddLocked(pgno uint32) {
+	if p.freeSet != nil {
+		p.freeSet[pgno] = struct{}{}
+	}
+}
+
+// freelistSetRemoveLocked drops pgno from the memoized freelist set after a
+// chain mutation pops it (an allocation). A nil set means the membership is
+// unknown and the next membership query rebuilds from the chain, so the
+// remove is a no-op. Caller holds p.mu (write lock).
+func (p *Pager) freelistSetRemoveLocked(pgno uint32) {
+	if p.freeSet != nil {
+		delete(p.freeSet, pgno)
+	}
 }
 
 // buildFreelistSetLocked walks the on-disk chain from cur, collecting trunk

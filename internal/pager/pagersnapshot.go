@@ -133,6 +133,7 @@ func (p *Pager) Restore(s *PagerState) {
 		p.header = append([]byte(nil), s.header...)
 	}
 	p.invalidateCookieCacheLocked()
+	p.invalidateFreelistSetLocked()
 	// In WAL mode the main database file is updated ONLY by Checkpoint
 	// (wal.c: "the main database is updated only by checkpointing"): a
 	// rollback rewinds the log's mxFrame (sqlite3WalSavepointUndo) or plays
@@ -204,6 +205,7 @@ func (p *Pager) restoreFileImageLocked(s *PagerState) {
 		p.header = append([]byte(nil), s.header...)
 	}
 	p.invalidateCookieCacheLocked()
+	p.invalidateFreelistSetLocked()
 	// P8.INCRVACUUM.phase16: persist the restored header bytes too.
 	// truncatePages writes the shrunken header directly to offset 0
 	// mid-transaction (the next statement's HeaderBeyondFile check

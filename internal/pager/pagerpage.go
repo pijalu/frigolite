@@ -294,6 +294,7 @@ func (p *Pager) readPageLocked(pageNum uint32) (*Page, error) {
 		p.header = make([]byte, HeaderSize)
 		copy(p.header, pg.Data[:HeaderSize])
 		p.invalidateCookieCacheLocked()
+		p.invalidateFreelistSetLocked()
 	}
 	p.pages[pageNum] = pg
 	p.auditRecordReadLocked(pg)
@@ -431,6 +432,7 @@ func (p *Pager) InvalidateCache() {
 			if _, perr := storage.ParseHeader(buf); perr == nil {
 				p.header = buf
 				p.adoptHeaderPageSizeLocked(buf)
+				p.invalidateFreelistSetLocked()
 			}
 		}
 		if info, err := p.file.Stat(); err == nil {

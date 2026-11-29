@@ -123,6 +123,7 @@ func (p *Pager) attachWalLocked(w *walWriter) error {
 	}
 	p.pages = make(map[uint32]*Page)
 	p.header = nil
+	p.invalidateFreelistSetLocked()
 	if p.numPages > 0 {
 		if _, err := p.readPageLocked(1); err != nil {
 			return err
@@ -146,11 +147,13 @@ func (p *Pager) applyExternalChangeLocked(vers [fileVersLen]byte, size int64) {
 	// Clear the page cache too (pager.c pager_reset on external change).
 	p.pages = make(map[uint32]*Page)
 	p.header = nil
+	p.invalidateFreelistSetLocked()
 	if p.file != nil {
 		buf := make([]byte, HeaderSize)
 		if _, err := p.file.ReadAt(buf, 0); err == nil {
 			p.header = buf
 			p.adoptHeaderPageSizeLocked(buf)
+			p.invalidateFreelistSetLocked()
 		}
 		if info, err := p.file.Stat(); err == nil {
 			p.fileSize = info.Size()
@@ -322,6 +325,7 @@ func (p *Pager) DecrementFreelistCount(n uint32) {
 		}
 		p.header = h
 		p.invalidateCookieCacheLocked()
+		p.invalidateFreelistSetLocked()
 	}
 	cur := binary.BigEndian.Uint32(h[36:40])
 	if n > cur {

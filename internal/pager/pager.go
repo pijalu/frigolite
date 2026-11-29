@@ -595,6 +595,7 @@ func (p *Pager) SetHeader(h []byte) {
 	defer p.mu.Unlock()
 	p.header = append([]byte(nil), h...)
 	p.invalidateCookieCacheLocked()
+	p.invalidateFreelistSetLocked()
 }
 
 // AmendHeader applies amend to the pager's cached database-header bytes in

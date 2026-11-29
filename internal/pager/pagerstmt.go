@@ -411,6 +411,7 @@ func (p *Pager) RollbackStatement(j *StmtJournal) {
 			p.header = append([]byte(nil), j.header...)
 		}
 		p.invalidateCookieCacheLocked()
+		p.invalidateFreelistSetLocked()
 		p.fileSize = j.fileSize
 	}
 }
