@@ -521,6 +521,18 @@ func WalkExprFull(expr sql.Expr, fn func(sql.Expr)) {
 // materializing the child slice — the allocation-free form WalkExprFull and
 // other per-statement walkers use on the DML floor.
 func ForEachExprChild(e sql.Expr, fn func(sql.Expr)) {
+	if forEachExprPairChildren(e, fn) {
+		return
+	}
+	if forEachExprListChildren(e, fn) {
+		return
+	}
+	forEachExprOperandChildren(e, fn)
+}
+
+// forEachExprPairChildren visits the fixed-arity non-unary nodes and reports
+// whether e belonged to that group.
+func forEachExprPairChildren(e sql.Expr, fn func(sql.Expr)) bool {
 	switch v := e.(type) {
 	case *sql.ParenExpr:
 		fn(v.Expr)
@@ -537,6 +549,19 @@ func ForEachExprChild(e sql.Expr, fn func(sql.Expr)) {
 		fn(v.Operand)
 		fn(v.Low)
 		fn(v.High)
+	case *sql.RaiseExpr:
+		fn(v.Message)
+	default:
+		return false
+	}
+	return true
+}
+
+// forEachExprListChildren visits the variadic expression nodes. It ranges the
+// AST slices directly so a callback mutating them is observed the same way as
+// the original walker.
+func forEachExprListChildren(e sql.Expr, fn func(sql.Expr)) bool {
+	switch v := e.(type) {
 	case *sql.FuncCall:
 		for _, a := range v.Args {
 			fn(a)
@@ -550,8 +575,16 @@ func ForEachExprChild(e sql.Expr, fn func(sql.Expr)) {
 		for _, item := range v.Values {
 			fn(item)
 		}
-	case *sql.RaiseExpr:
-		fn(v.Message)
+	default:
+		return false
+	}
+	return true
+}
+
+// forEachExprOperandChildren visits the single-operand nodes and CASE's
+// operand/WHEN-THEN/ELSE sequence in traversal order.
+func forEachExprOperandChildren(e sql.Expr, fn func(sql.Expr)) {
+	switch v := e.(type) {
 	case *sql.UnaryOp:
 		fn(v.Operand)
 	case *sql.CastExpr:
