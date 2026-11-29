@@ -85,6 +85,25 @@ single-row path). Byte-identical file A/B; btree + execdml tests green;
 full coverage gate NEW=0 at 67.9%. Kept: it generalizes the comparator
 and the per-target fallback is the packed path's own code.
 
+## Scan lane fusion LANDED (2026-11-30)
+
+The scan-lane agent's fusion lever, landed as a fused single-slot walk
+(`stepTypedFused`, select_scan_row.go): a single-call typed lane parses
+the record header ONLY to its call's slot — one serial-type read for the
+common first-slot aggregate, skipping every later type's varint and the
+whole span-table build — with the resolve + feed frames inlined into one
+per-row function. Every branch mirrors stepCall (corrupt/truncated ->
+slot NULL, short record -> the ADD COLUMN default, stored NULL on the IPK
+alias -> the rowid, malformed header -> the decoded path's verdict); the
+>2GB payload guard keeps the fused walker 32-bit-clean. Multi-call lanes
+keep the span-table parse (fusedSlot = -2).
+
+Measured far beyond the recipe's 13-17% estimate — the win was skipping
+the span-table build and later serial types, not just the call frames:
+phase-isolated scan A/B 35.1-35.3M -> 64.5-65.0M rows/s = **1.85×**;
+the scan gap is now ~1.13× vs the oracle. Pins (TestScanAggTypedFeed)
++ package tests green; full coverage gate NEW=0 at 67.9%.
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:

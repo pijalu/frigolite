@@ -3,6 +3,8 @@ package execquery
 import (
 	"github.com/pijalu/frigolite/internal/schema"
 	"github.com/pijalu/frigolite/internal/sql"
+	"github.com/pijalu/frigolite/internal/storage"
+	"github.com/pijalu/frigolite/internal/util"
 )
 
 // Table-scan row materialization, split out of select_scan.go for the
@@ -33,12 +35,107 @@ func (st *scanState) scanRow(payload []byte, rowID int64, tableOffset int64, tab
 // A corrupt header falls back to the decoded feed path, which reproduces the
 // historical silent-truncation semantics exactly.
 func (st *scanState) scanRowTyped(payload []byte, rowID int64) error {
+	if st.typed.fusedSlot >= -1 {
+		return st.stepTypedFused(payload, rowID)
+	}
 	types, offs, dataStart, err := parseRecordSerialTypesOffsetsInto(payload, st.typedSerial[:0], st.typedOffs[:0])
 	if err != nil {
 		return st.scanRowDecoded(payload, rowID)
 	}
 	st.typedSerial, st.typedOffs = types, offs
 	return st.typed.stepDirect(payload, dataStart, types, offs, rowID)
+}
+
+// stepTypedFused is the single-call lane's fused per-row chain: the record
+// header is walked only to the call's slot (a single serial-type read for
+// the common first-slot aggregate, skipping every later type's varint and
+// span bookkeeping), and the resolve + feed frames are inlined — the whole
+// per-row pipeline in one frame where the generic path spent five.
+//
+// Every branch mirrors stepCall's semantics exactly: corrupt or truncated
+// records leave the slot NULL (a silent skip), a record shorter than the
+// slot takes the ADD COLUMN default, a stored NULL on the INTEGER PRIMARY
+// KEY alias substitutes the rowid, and a malformed header falls back to the
+// decoded path with the parse's own verdict.
+func (st *scanState) stepTypedFused(payload []byte, rowID int64) error {
+	c := &st.typed.calls[0]
+	if c.countStar {
+		c.counter.CountRow()
+		return nil
+	}
+	if c.diskSlot < 0 {
+		// The rowid pseudo-column: a plain int64 input to the feed.
+		return c.feedInt(rowID)
+	}
+	payloadLen := len(payload)
+	if payloadLen > 1<<31-1 {
+		// The generic span-table path's own >2GB refusal: rare enough to
+		// keep the fused walker 32-bit-clean.
+		types, offs, dataStart, err := parseRecordSerialTypesOffsetsInto(payload, st.typedSerial[:0], st.typedOffs[:0])
+		if err != nil {
+			return st.scanRowDecoded(payload, rowID)
+		}
+		st.typedSerial, st.typedOffs = types, offs
+		return st.typed.stepDirect(payload, dataStart, types, offs, rowID)
+	}
+	pos := 0
+	hdrSize, n := recordHeaderVarint(payload)
+	pos += n
+	hdrEnd := int(hdrSize)
+	if hdrEnd < pos || hdrEnd > payloadLen {
+		// The generic parse's malformed verdict.
+		return st.scanRowDecoded(payload, rowID)
+	}
+	rel := int32(0)
+	for i := 0; i <= c.diskSlot; i++ {
+		if pos >= hdrEnd {
+			// The record ends before slot k: the ADD COLUMN default (or
+			// nothing) — stepCall's short-record branch.
+			return c.feedDefault()
+		}
+		var s uint64
+		var sn int
+		if b := payload[pos]; b < 0x80 {
+			s, sn = uint64(b), 1
+		} else {
+			s, sn = util.GetVarint(payload[pos:])
+		}
+		pos += sn
+		if i == c.diskSlot {
+			if rel < 0 {
+				return nil // a corrupt type upstream poisoned the span
+			}
+			length, lerr := storage.SerialTypeLength(s)
+			if lerr != nil {
+				return nil // corrupt type: the slot reads NULL
+			}
+			ve := rel + int32(length)
+			if ve < rel || int(hdrEnd)+int(ve) > payloadLen {
+				return nil // truncated body: the slot reads NULL
+			}
+			fld := payload[hdrEnd+int(rel) : hdrEnd+int(ve)]
+			switch {
+			case s == storage.SerialNull:
+				if c.ipkAlias {
+					return c.feedInt(rowID)
+				}
+				return nil // stored NULL: skipped by the accumulator
+			case s >= storage.SerialInt8 && s <= storage.SerialInt64:
+				v, _ := storage.DecodeSerialInt64(s, fld)
+				return c.feedInt(v)
+			case s == storage.SerialFloat:
+				return c.feedFloat(storage.DecodeSerialFloat64(fld))
+			default:
+				return c.feedBoxed(storage.DecodeRecordValue(s, fld))
+			}
+		}
+		// Span bookkeeping for a preceding slot.
+		if rel >= 0 {
+			rel = recordSerialSpan(s, rel)
+		}
+	}
+	// Unreachable: the loop returns at i == diskSlot.
+	return nil
 }
 
 // scanRowDecoded runs the general decode → WHERE → feed/output pipeline for

@@ -39,6 +39,11 @@ type typedAggCall struct {
 // aggregate feed.
 type typedAggLane struct {
 	calls []typedAggCall
+	// fusedSlot is a single-call lane's on-disk slot (the call's diskSlot,
+	// -1 for a rowid/countStar-only call): scanRowTyped's fused fast path
+	// walks the record header to just that slot. -2 when the lane serves
+	// multiple calls and keeps the span-table parse.
+	fusedSlot int
 }
 
 // compileTypedAggLane builds the direct-feed lane for feed's calls over
@@ -49,12 +54,18 @@ func (e *SelectEngine) compileTypedAggLane(feed *simpleAggFeed, colDefs []sql.Co
 	if feed == nil || feed.group != nil || len(feed.calls) == 0 {
 		return nil
 	}
-	lane := &typedAggLane{calls: make([]typedAggCall, len(feed.calls))}
+	lane := &typedAggLane{calls: make([]typedAggCall, len(feed.calls)), fusedSlot: -2}
 	diskOf := diskSlotRanks(colDefs)
 	for ci := range feed.calls {
 		if !e.compileTypedAggCall(&lane.calls[ci], &feed.calls[ci], colDefs, diskOf) {
 			return nil
 		}
+	}
+	// A single-call lane fuses: scanRowTyped's fast path walks the record
+	// header to just that call's slot (stepTypedFused) instead of parsing
+	// every serial type into the span table.
+	if len(lane.calls) == 1 {
+		lane.fusedSlot = lane.calls[0].diskSlot
 	}
 	return lane
 }
