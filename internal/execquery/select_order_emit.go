@@ -419,6 +419,7 @@ func indexEntryRowid(cell *storage.Cell) (int64, bool) {
 	rid, isInt := util.UnwrapColumnValue(rec.Values[len(rec.Values)-1]).(int64)
 	return rid, isInt
 }
+
 // rowsInRowidOrder reports whether the statement's rows are already in
 // rowid order and the ORDER BY asks for exactly that order: a plain
 // single-table scan whose FIRST ORDER BY term is the rowid pseudo-column or
@@ -431,53 +432,67 @@ func indexEntryRowid(cell *storage.Cell) (int64, bool) {
 // so an ORDER BY on the rowid needs no temp b-tree. A skip-scan, an index
 // seek and the OR-index plan all deliver a different order and are excluded.
 func (e *SelectEngine) rowsInRowidOrder(result *Result, s *sql.SelectStmt, orderBy []sql.OrderByTerm) (backward, ok bool) {
-	if result == nil || result.RowsInBranchOrder || s == nil || len(orderBy) == 0 {
-		return false, false
-	}
-	if len(s.Joins) > 0 || s.Union != nil || len(s.GroupBy) > 0 || s.Distinct ||
-		s.From.Subquery != nil || s.From.Name == "" {
-		return false, false
-	}
-	// The scan must be a plain table scan: an index loop (seek, skip-scan or
-	// a covering walk) delivers its own order. An INTEGER PRIMARY KEY loop is
-	// rowid-ordered too — an equality seek emits one row and a range seek
-	// (rowid BETWEEN…) walks the table b-tree itself.
-	//
-	// A WHERE with a top-level OR is the exception: the OR-index plan
-	// decides the order, and when it is not applicable (a branch that no
-	// index can serve) the executor falls back to a plain table scan, whose
-	// rows are in rowid order. The OR plan itself marks its result
-	// RowsInBranchOrder, so the sort path never reaches this check for it.
-	loop, err := e.scanLoopForRowCount(queryTableFromRef(s.From), s, indexSeekPlanRowCount, false)
-	if err != nil {
-		return false, false
-	}
-	if loop.kind != loopNone && loop.kind != loopIPK && !whereHasOrConjunct(s.Where) {
+	if !rowidOrderStatementEligible(result, s, orderBy) || !e.rowidOrderScanEligible(s) {
 		return false, false
 	}
 	alias := e.rowidAliasColumnName(s.From.Name)
-	// The FIRST term decides (the rowid is unique, so later terms cannot
-	// break its order — where.c retires the remaining terms behind a unique
-	// leading term). It must name the rowid: the pseudo-columns
-	// rowid/_rowid_/oid work on every rowid table, the alias only where the
-	// table declares an INTEGER PRIMARY KEY.
 	first := orderBy[0]
-	isRowid := false
-	if ref, isRef := first.Expr.(*sql.ColumnRef); isRef {
-		isRowid = (alias != "" && strings.EqualFold(ref.Name, alias)) || isRowidPseudoColumnName(ref.Name)
-	} else if lit, isLit := first.Expr.(*sql.NumericLit); isLit {
-		// An ORDER BY ordinal names an output column: "ORDER BY 1" is the
-		// first column of the result.
-		if n, convErr := strconv.Atoi(strings.TrimSpace(lit.Value)); convErr == nil &&
-			n >= 1 && n <= len(result.Columns) {
-			name := result.Columns[n-1]
-			isRowid = (alias != "" && strings.EqualFold(name, alias)) || isRowidPseudoColumnName(name)
-		}
-	}
-	if !isRowid {
+	if !rowidOrderTermNamesRowid(alias, first, result.Columns) {
 		return false, false
 	}
 	return first.Desc, true
+}
+
+// rowidOrderStatementEligible gates out statements whose rows are already
+// ordered by a different mechanism (branch order, joins, grouping, DISTINCT,
+// UNION or a derived base) and those with no ORDER BY terms to consume.
+func rowidOrderStatementEligible(result *Result, s *sql.SelectStmt, orderBy []sql.OrderByTerm) bool {
+	return result != nil && !result.RowsInBranchOrder && s != nil && len(orderBy) > 0 &&
+		len(s.Joins) == 0 && s.Union == nil && len(s.GroupBy) == 0 && !s.Distinct &&
+		s.From.Subquery == nil && s.From.Name != ""
+}
+
+// rowidOrderScanEligible accepts a plain table scan or an INTEGER PRIMARY KEY
+// rowid-ordered loop. A WHERE with a top-level OR is the exception: the OR-index
+// plan decides the order, but when no branch has an index the executor falls
+// back to a plain table scan. The OR plan marks RowsInBranchOrder, so it never
+// reaches this check.
+func (e *SelectEngine) rowidOrderScanEligible(s *sql.SelectStmt) bool {
+	loop, err := e.scanLoopForRowCount(queryTableFromRef(s.From), s, indexSeekPlanRowCount, false)
+	if err != nil {
+		return false
+	}
+	return loop.kind == loopNone || loop.kind == loopIPK || whereHasOrConjunct(s.Where)
+}
+
+// rowidOrderTermNamesRowid checks the FIRST ORDER BY term — the rowid is
+// unique, so later terms cannot break its order (where.c retires the rest
+// behind a unique leading term). A bare column names the pseudo-rowid or the
+// table's INTEGER PRIMARY KEY alias; a numeric literal names an output column.
+func rowidOrderTermNamesRowid(alias string, first sql.OrderByTerm, columns []string) bool {
+	switch v := first.Expr.(type) {
+	case *sql.ColumnRef:
+		return rowidNameMatches(alias, v.Name)
+	case *sql.NumericLit:
+		return rowidOrderOrdinalNamesRowid(alias, v.Value, columns)
+	}
+	return false
+}
+
+// rowidOrderOrdinalNamesRowid resolves ORDER BY <n> to its output column and
+// checks whether that column is the rowid or its INTEGER PRIMARY KEY alias.
+func rowidOrderOrdinalNamesRowid(alias, value string, columns []string) bool {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < 1 || n > len(columns) {
+		return false
+	}
+	return rowidNameMatches(alias, columns[n-1])
+}
+
+// rowidNameMatches accepts the rowid pseudo-columns and, when the table
+// declares one, its INTEGER PRIMARY KEY alias.
+func rowidNameMatches(alias, name string) bool {
+	return (alias != "" && strings.EqualFold(name, alias)) || isRowidPseudoColumnName(name)
 }
 
 // rowidAliasColumnName returns the table's INTEGER PRIMARY KEY alias column

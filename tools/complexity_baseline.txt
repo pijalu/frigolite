@@ -42,7 +42,6 @@ gocyclo	19	execquery	(*SelectEngine).selectIndexSeekPlanFor	./internal/execquery
 gocyclo	24	execquery	(*SelectEngine).joinBaseScanRows	./internal/execquery/select_join_scan.go
 gocyclo	17	execquery	(*SelectEngine).joinBaseWalkCandidate	./internal/execquery/select_join_scan.go
 gocyclo	19	execquery	(*SelectEngine).runJoinNestedLoop	./internal/execquery/select_join.go
-gocyclo	25	execquery	(*SelectEngine).rowsInRowidOrder	./internal/execquery/select_order_emit.go
 gocyclo	18	execquery	(*SelectEngine).scanLoopForRowCount	./internal/execquery/select_order_search.go
 gocyclo	16	execquery	parseRecordSerialTypesOffsetsInto	./internal/execquery/select_scan_helpers.go
 gocyclo	18	execquery	classifyVtabRowValue	./internal/execquery/vtab_bestindex.go
