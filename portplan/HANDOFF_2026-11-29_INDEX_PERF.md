@@ -83,14 +83,22 @@ The old "selectIndexSeekPlanFor 22%" premise is stale. A memo slice has
 poor ROI; a 3.2x -> parity push needs breadth (many small per-statement
 costs) — re-rank after the single-site levers.
 
-## Restart point: lever 5a — group-by aggregate evaluation
+## Restart point: lever 5a — group-by is allocation-bound; needs a streaming design
 
-`evalAggregatesGroupBy` is 62% of the group-by engine window (profile
-/tmp/pp3/group-by.cpu.prof; re-profile:
-`ONLYPHASE=group-by CPUPROFILE=... go run . -reps 1 -scan-passes 800`).
-Attribute inside it first (group-key build? boxing? per-row map?) before
-planning the slice. Gap: 3.2x vs sqlite (74 -> 240 ops/s full-run shape).
-Single-site candidates beat indexed-select's diffuse shape.
+Re-profiled (`ONLYPHASE=group-by CPUPROFILE=... go run . -reps 1
+-scan-passes 800`): ~86% of the group-by window is GC/memory-manager
+coordination (madvise 29%, kevent 25%, pthread waits) — the phase drowns
+in allocation churn, not compute; the engine is ~10% of samples.
+STRUCTURAL finding: `evalAggregatesGroupBy` consumes `rows []Row` — row
+maps materialized UPSTREAM in the scan — so the typed aggregate lane
+(`compileTypedAggLane` refuses `feed.group != nil`) cannot be wired in by
+a guard flip; the group phase never sees record bytes. Closing the 3.2x
+gap (74 vs 240 ops/s) needs C's shape: stream the aggregate DURING the
+scan over record bytes (group keys + stepDirect per row, no per-row map
+materialization) — an architectural unit that needs its own measure-first
+plan (the S43 streaming-aggregate machinery and `partitionByGroupKey`/
+`evalGroupRow` contracts are the seams). Do NOT attempt it as a quick
+guard change.
 
 ## Then
 

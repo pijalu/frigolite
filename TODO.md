@@ -259,9 +259,11 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    NEW=0); (2) count walk parses pages fresh instead of re-validating the
    parse-memo fingerprint per visit (**1.23×** count-star, full gate
    NEW=0); plus the phase-isolated profiling mode in the committed
-   perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers
-   5a-5b (group-by aggregate eval attribution — restart point with recipe;
-   indexed-select re-scoped diffuse, insert InsertCell) planned in
+   perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers:
+   group-by is ALLOCATION-bound (86% GC coordination) and structurally
+   map-fed — parity needs a streaming-aggregate-over-record-bytes design
+   (its own measure-first unit, recipe in the handoff); indexed-select
+   re-scoped diffuse; insert InsertCell. Recorded in
    `portplan/PLAN_2026-11-29_INDEX_PERF.md`; handoff
    `portplan/HANDOFF_2026-11-29_INDEX_PERF.md`.
 1. **QUALITY — repo-wide gate debt**: `tools/quality_gate.sh` exits 1 with
