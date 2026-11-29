@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Merge per-shard coverdata uploaded by tools/run_coverage_shard.sh, then
-# apply the same strict coverage ratchet as the monolithic gate.
+# apply the same absolute 60% coverage threshold as the standalone gate.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,8 +34,10 @@ go tool covdata merge -i="$joined" -o="$work/merged"
 go tool covdata textfmt -i="$work/merged" -o="$work/root.out"
 
 echo "== coverage for selected packages =="
+# These packages have no slow TestC* tests (the ^Test[^C] filter exists for
+# the root package's long-running tests), so include every native test here.
 go test -timeout 30m -covermode=set -coverprofile="$work/other.out" \
-  -run '^Test[^C]' ./frigodb/ ./internal/storage/ ./internal/util/
+  ./frigodb/ ./internal/storage/ ./internal/util/
 
 awk 'FNR == 1 && NR != 1 { next } { print }' \
   "$work/root.out" "$work/other.out" >"$work/coverage.out"
@@ -46,14 +48,9 @@ if [ -z "$cov" ]; then
     echo "FAIL: no coverage data" >&2
     exit 1
 fi
-baseline_file="$ROOT/tools/coverage_baseline.txt"
-base="$(tr -d '[:space:]' < "$baseline_file")"
-if [ -z "$base" ]; then
-    echo "FAIL: empty coverage baseline: $baseline_file" >&2
+threshold=60.0
+if awk "BEGIN {exit !($cov < $threshold)}"; then
+    echo "FAIL: coverage $cov% < threshold $threshold%" >&2
     exit 1
 fi
-if awk "BEGIN {exit !($cov < $base)}"; then
-    echo "FAIL: coverage $cov% < baseline $base%" >&2
-    exit 1
-fi
-echo "Coverage: $cov% (baseline $base%)"
+echo "Coverage: $cov% (threshold $threshold%)"

@@ -59,7 +59,12 @@ for ((start = offset; start < last; start += parallel)); do
   for ((i = start; i < end; i++)); do
     (
       cd "$root/shard-$i"
-      common_args=(-test.run '^TestSQLiteSuite$' -test.v -test.timeout="${FRIGOLITE_SHARD_TIMEOUT:-30m}")
+      common_args=(-test.run '^TestSQLiteSuite$' -test.timeout="${FRIGOLITE_SHARD_TIMEOUT:-30m}")
+      # Coverage leaves need only --- FAIL lines (always printed by go test);
+      # skipping -test.v avoids ~700k lines of PASS chatter per gate run.
+      if [ -z "${FRIGOLITE_SHARD_QUIET:-}" ]; then
+        common_args+=(-test.v)
+      fi
       if [ -n "${FRIGOLITE_COVERDATA:-}" ]; then
         coverdir="$root/shard-$i/coverdata"
         mkdir -p "$coverdir"
@@ -77,7 +82,7 @@ for ((start = offset; start < last; start += parallel)); do
   # A heartbeat keeps CI progress visible and prevents an idle-step kill.
   (
     while :; do
-      sleep 300
+      sleep 30
       alive=0
       for pid in "${batch_pids[@]}"; do
         if kill -0 "$pid" 2>/dev/null; then

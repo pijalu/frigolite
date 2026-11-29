@@ -4,9 +4,11 @@
 > **[portplan/PLAN_2026-11-26_S66_INDEX_DENSITY.md](portplan/PLAN_2026-11-26_S66_INDEX_DENSITY.md)**
 > (S66 reverted attempts + deterministic A/B evidence + next-session recipe);
 > current mid-unit handoff:
-> **[portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md](portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md)**.
+> **[portplan/HANDOFF_2026-11-29_COVERAGE_60.md](portplan/HANDOFF_2026-11-29_COVERAGE_60.md)**
+> (coverage ratchet closed at 67.9%, literal 60% gate, shard-runner heartbeat fix).
 > last completed handoff:
-> **[portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md](portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md)**.
+> **[portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md](portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md)**,
+> then **[portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md](portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md)**.
 > Read the older WAL-residue handoff for the durable baseline methodology.
 > This file is the one-page index; update BOTH when checking items off.
 >

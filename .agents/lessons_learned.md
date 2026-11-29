@@ -6,6 +6,43 @@ Durable, reusable guidance only. Session-specific evidence lives in
 this file at the start of every session; remove stale points instead of
 appending.
 
+## Coverage gate discipline
+
+- The coverage gate measures only the ROOT package (via the sharded JSON
+  harness binary) plus `frigodb`, `internal/storage`, `internal/util` (native
+  tests). Internal engine packages are NOT instrumented — adding native tests
+  in `internal/exec*` etc. cannot raise the gate's number. Focus on the three
+  selected packages when raising the measured total.
+- The gate's `-run '^Test[^C]'` filter was inherited from the root-package
+  race gate (which skips long `TestC*` tests). Applied to the three selected
+  packages it silently excluded all fast `TestCompareValues`, `TestCRC32`,
+  `TestCell*`, `TestCompileRegexp*` tests — e.g. util's entire `compare.go`
+  read 0% while its tests sat green and fast. Those packages have no slow
+  `TestC*` tests: run ALL their tests in the coverage gate.
+- Raising util from 48.1%→82.6% (affinity/format/fold/crc/regexp paths),
+  storage from 68.1%→86.7% (record decode/cell-size-check/cell round-trips),
+  and frigodb from 55.7%→93.2% (driver methods/interpolation) lifted the gate
+  total from the 48.3 ratchet to 67.9% with a literal 60.0 threshold. Both
+  `run_coverage_gate.sh` and `merge_coverage_gate.sh` must use the SAME
+  threshold logic and native-test invocation or CI's shard-merge gate diverges.
+- **Shard-runner heartbeat cleanup was a 300s gate tax**: the runner's
+  `kill $heartbeat_pid; wait $heartbeat_pid` blocked until its `sleep 300`
+  sub-child woke, even after every shard had finished. `run_dir` printed, then
+  the script sat idle for the rest of the 300s. `sleep 30` bounds that cleanup
+  to <=30s; the full gate now completes in ~182s (was >300s and tripped
+  command timeouts). Do not raise the sleep without a non-blocking kill of its
+  child. `FRIGOLITE_SHARD_QUIET=1` (coverage gate only) drops the ~700k `-test.v`
+  PASS lines; go test still prints `--- FAIL:` leaf lines, so
+  `check_harness_leaves.sh` stays authoritative. The coverage gate runs 24
+  shards (12 cores: the 12-shard split put vacuummem+alterdropcol+changes on
+  one shard; 24 cuts the critical path). CI's 48-way shard/merge path is
+  separate and unchanged by the local shard count.
+- The shard runner leaves all coverdata under `frigolite-shards.*` in TMPDIR,
+  so the merge/threshold tail can be verified independently from the persisted
+  artifacts. Verify the leaf check separately
+  (`check_harness_leaves.sh <run_dir>`) — it reports
+  `current/baseline/NEW/STOCHASTIC` and must show NEW=0.
+
 ## Process & verification discipline
 
 - **Verify by failure-NAME-SET diffs, never counts**: counts swing ±35

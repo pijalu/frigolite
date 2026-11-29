@@ -2,8 +2,8 @@
 #
 # Coverage gate for the root JSON harness. The harness is sharded so a single
 # go test process does not hit the 10m timeout; per-shard binary coverage data
-# is merged back into one text profile before the checked-in ratchet baseline
-# is applied (the historical 60% target is tracked as a separate goal).
+# is merged back into one text profile before the absolute 60% coverage
+# threshold is applied.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,8 +17,9 @@ go test -c -covermode=set -cover -o "$work/frigolite.test" .
 
 echo "== run sharded JSON harness with coverage =="
 set +e
-FRIGOLITE_COVERDATA=1 FRIGOLITE_SHARD_TIMEOUT="${FRIGOLITE_SHARD_TIMEOUT:-30m}" \
-  bash tools/run_json_shards.sh "$work/frigolite.test" 12 2>&1 | tee "$work/runner.log"
+FRIGOLITE_COVERDATA=1 FRIGOLITE_SHARD_QUIET=1 \
+  FRIGOLITE_SHARD_TIMEOUT="${FRIGOLITE_SHARD_TIMEOUT:-30m}" \
+  bash tools/run_json_shards.sh "$work/frigolite.test" 24 2>&1 | tee "$work/runner.log"
 runner_status=${PIPESTATUS[0]}
 set -e
 echo "runner status=$runner_status (known baseline leaves are expected)"
@@ -33,8 +34,10 @@ go tool covdata merge -i="$cover_dirs" -o="$work/merged"
 go tool covdata textfmt -i="$work/merged" -o="$work/root.out"
 
 echo "== coverage for selected packages =="
+# These packages have no slow TestC* tests (the ^Test[^C] filter exists for
+# the root package's long-running tests), so include every native test here.
 go test -timeout 30m -covermode=set -coverprofile="$work/other.out" \
-  -run '^Test[^C]' ./frigodb/ ./internal/storage/ ./internal/util/
+  ./frigodb/ ./internal/storage/ ./internal/util/
 
 awk 'FNR == 1 && NR != 1 { next } { print }' \
   "$work/root.out" "$work/other.out" >"$work/coverage.out"
@@ -45,14 +48,9 @@ if [ -z "$cov" ]; then
     echo "FAIL: no coverage data" >&2
     exit 1
 fi
-baseline_file="$ROOT/tools/coverage_baseline.txt"
-base="$(tr -d '[:space:]' < "$baseline_file")"
-if [ -z "$base" ]; then
-    echo "FAIL: empty coverage baseline: $baseline_file" >&2
+threshold=60.0
+if awk "BEGIN {exit !($cov < $threshold)}"; then
+    echo "FAIL: coverage $cov% < threshold $threshold%" >&2
     exit 1
 fi
-if awk "BEGIN {exit !($cov < $base)}"; then
-    echo "FAIL: coverage $cov% < baseline $base%" >&2
-    exit 1
-fi
-echo "Coverage: $cov% (baseline $base%)"
+echo "Coverage: $cov% (threshold $threshold%)"
