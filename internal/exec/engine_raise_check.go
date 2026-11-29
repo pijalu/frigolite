@@ -82,6 +82,15 @@ func checkRaiseInExprCb(expr sql.Expr, checkSelect func(*sql.SelectStmt) error, 
 // the allocation-free form the per-statement RAISE walks use. It mirrors the
 // expression kinds whose subtrees can contain a RAISE() outside a trigger.
 func forEachRaiseChild(expr sql.Expr, fn func(sql.Expr)) {
+	if forEachRaiseSimpleChild(expr, fn) {
+		return
+	}
+	forEachRaiseCompoundChild(expr, fn)
+}
+
+// forEachRaiseSimpleChild handles the single/fixed-child expression kinds and
+// reports whether expr was one of them.
+func forEachRaiseSimpleChild(expr sql.Expr, fn func(sql.Expr)) bool {
 	switch v := expr.(type) {
 	case *sql.ParenExpr:
 		fn(v.Expr)
@@ -90,12 +99,25 @@ func forEachRaiseChild(expr sql.Expr, fn func(sql.Expr)) {
 		fn(v.Right)
 	case *sql.UnaryOp:
 		fn(v.Operand)
+	case *sql.CastExpr:
+		fn(v.Operand)
+	case *sql.IsNull:
+		fn(v.Operand)
+	case *sql.IsNotNull:
+		fn(v.Operand)
+	default:
+		return false
+	}
+	return true
+}
+
+// forEachRaiseCompoundChild handles the list-bearing expression kinds.
+func forEachRaiseCompoundChild(expr sql.Expr, fn func(sql.Expr)) {
+	switch v := expr.(type) {
 	case *sql.FuncCall:
 		for _, a := range v.Args {
 			fn(a)
 		}
-	case *sql.CastExpr:
-		fn(v.Operand)
 	case *sql.CaseExpr:
 		// The operand, ELSE, then the WHEN/THEN pairs (caseChildExprs order).
 		fn(v.Operand)
@@ -117,10 +139,6 @@ func forEachRaiseChild(expr sql.Expr, fn func(sql.Expr)) {
 		for _, item := range v.Values {
 			fn(item)
 		}
-	case *sql.IsNull:
-		fn(v.Operand)
-	case *sql.IsNotNull:
-		fn(v.Operand)
 	}
 }
 
