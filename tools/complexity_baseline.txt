@@ -13,8 +13,6 @@ gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename
 gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
 gocognit	104	execddl	checkTriggerSelectAmbiguity	./internal/execddl/alter_rename.go
 gocognit	41	execdml	(*DMLExecutor).exprsStructurallyEqual	./internal/execdml/insert_xferopt_helpers.go
-gocognit	80	execdml	(*DMLExecutor).xferOptimizationApplies	./internal/execdml/insert_xferopt.go
-gocognit	92	execdml	(*DMLExecutor).bestIndexForOrBranch	./internal/execdml/or.go
 gocognit	37	execdml	(*DMLExecutor).extractRange	./internal/execdml/or.go
 gocognit	46	execdml	(*DMLExecutor).orPlanSelectRows	./internal/execdml/or.go
 gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go
@@ -60,7 +58,6 @@ gocyclo	22	btree	packIndexBalance	./internal/btree/btree_index_balance_pack.go
 gocyclo	17	btree	(*BTree).commitIndexBalanceParent	./internal/btree/btree_index_balance_window.go
 gocyclo	22	btree	(*BTree).gatherIndexBalancePages	./internal/btree/btree_index_balance_window.go
 gocyclo	16	btree	(*BTree).indexBalanceRoom	./internal/btree/btree_index_balance_window.go
-gocyclo	18	exec	(*Engine).Exec	./internal/exec/engine_core.go
 gocyclo	16	exec	forEachRaiseChild	./internal/exec/engine_raise_check.go
 gocyclo	22	exec	(*Engine).CrossConnLockError	./internal/exec/locks.go
 gocyclo	19	exec	(*Engine).lockingModeSetAll	./internal/exec/pragma_state.go
@@ -87,8 +84,6 @@ gocyclo	20	execdml	(*DMLExecutor).indexConflictEntry	./internal/execdml/dml_corr
 gocyclo	17	execdml	(*DMLExecutor).execInsertInnerBody	./internal/execdml/insert_core.go
 gocyclo	18	execdml	(*DMLExecutor).insertRowSh	./internal/execdml/insert_row.go
 gocyclo	46	execdml	(*DMLExecutor).exprsStructurallyEqual	./internal/execdml/insert_xferopt_helpers.go
-gocyclo	68	execdml	(*DMLExecutor).xferOptimizationApplies	./internal/execdml/insert_xferopt.go
-gocyclo	40	execdml	(*DMLExecutor).bestIndexForOrBranch	./internal/execdml/or.go
 gocyclo	16	execdml	(*DMLExecutor).extractEquality	./internal/execdml/or.go
 gocyclo	22	execdml	(*DMLExecutor).extractRange	./internal/execdml/or.go
 gocyclo	25	execdml	(*DMLExecutor).orPlanSelectRows	./internal/execdml/or.go

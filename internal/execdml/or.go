@@ -327,6 +327,19 @@ func orRowidTermCol(col string, colDefs []sql.ColumnDef, rowidTable bool) bool {
 	return false
 }
 
+// orBranchFacts holds one OR term's classified conjuncts. eqSubs/rangeSubs
+// retain the original expressions so unconsumed conjuncts stay residual.
+type orBranchFacts struct {
+	cols           map[string]orConstraint
+	ranges         map[string]*orRange
+	eqSubs         map[string][]sql.Expr
+	rangeSubs      map[string][]sql.Expr
+	residual       []sql.Expr
+	rowidEq        *orConstraint
+	rowidRng       *orRange
+	rowidRangeSubs []sql.Expr
+}
+
 // bestIndexForOrBranch selects the index with the longest prefix of columns
 // covered by the branch's own constraints or a constant AND-context
 // constraint. The term's conjuncts are classified once: equality and range
@@ -334,105 +347,161 @@ func orRowidTermCol(col string, colDefs []sql.ColumnDef, rowidTable bool) bool {
 // probe), everything the branch does not compile into its seek is returned
 // as residual.
 func (e *DMLExecutor) bestIndexForOrBranch(term sql.Expr, outerCols map[string]bool, indexes []*schema.Entry, constConstraints []orConstraint, colDefs []sql.ColumnDef, rowidTable bool) *orBranchCandidate {
-	// Classify this term's conjuncts once: equality constraints, range
-	// constraints, and the leftovers that stay residual. An equality or
-	// range on the rowid serves the branch without an index ("SEARCH t
-	// USING INTEGER PRIMARY KEY (rowid=?)").
-	branchCols := make(map[string]orConstraint)
-	branchRange := make(map[string]*orRange)
-	eqSubs := make(map[string][]sql.Expr)    // equality conjunct exprs per column
-	rangeSubs := make(map[string][]sql.Expr) // range conjunct exprs per column
-	var residual []sql.Expr
-	var rowidEq *orConstraint
-	var rowidRng *orRange
-	var rowidRangeSubs []sql.Expr
-	for _, sub := range splitAndTerms(term) {
-		if col, val, aff, ok := e.extractEquality(sub, outerCols); ok {
-			c := orConstraint{Col: col, Val: val, ApplyAffinity: aff}
-			if orRowidTermCol(col, colDefs, rowidTable) {
-				if rowidEq == nil {
-					rowidEq = &c
-				} else {
-					residual = append(residual, sub)
-				}
-				continue
-			}
-			if _, dup := branchCols[col]; dup {
-				residual = append(residual, sub) // a second eq on one column: re-checked per row
-				continue
-			}
-			branchCols[col] = c
-			eqSubs[col] = append(eqSubs[col], sub)
-			continue
-		}
-		if rng, ok := e.extractRange(sub, outerCols); ok {
-			if orRowidTermCol(rng.Col, colDefs, rowidTable) {
-				if rowidRng == nil {
-					rowidRng = rng
-				} else {
-					mergeOrRangeBounds(rowidRng, rng)
-				}
-				rowidRangeSubs = append(rowidRangeSubs, sub)
-				continue
-			}
-			if prev, exists := branchRange[rng.Col]; exists {
-				mergeOrRangeBounds(prev, rng)
-			} else {
-				branchRange[rng.Col] = rng
-			}
-			rangeSubs[rng.Col] = append(rangeSubs[rng.Col], sub)
-			continue
-		}
-		residual = append(residual, sub)
-	}
-	if len(branchCols) == 0 && len(branchRange) == 0 && rowidEq == nil && rowidRng == nil {
+	facts := e.orClassifyBranchTerm(term, outerCols, colDefs, rowidTable)
+	if len(facts.cols) == 0 && len(facts.ranges) == 0 && facts.rowidEq == nil && facts.rowidRng == nil {
 		return nil
 	}
+	if cand := orRowidDirectProbe(facts); cand != nil {
+		return cand
+	}
+	if cand := orWithoutRowidPKProbe(facts, colDefs, rowidTable); cand != nil {
+		return cand
+	}
+	cand := orBranchPickIndex(facts, indexes, constConstraints)
+	if cand == nil {
+		return nil
+	}
+	orAttachBranchResidual(facts, cand)
+	return cand
+}
 
-	// The rowid serves its own branch: the VDBE probes the table b-tree
-	// directly (OP_SeekRowid for the equality, a seek range otherwise).
-	// A rowid range beside a rowid equality stays residual (the equality
-	// pins the row; the range is re-checked per candidate).
-	if rowidEq != nil {
-		residual = append(residual, rowidRangeSubs...)
-		return &orBranchCandidate{k: 1, rowidEq: rowidEq, residual: residual}
+// orClassifyBranchTerm splits an OR term's conjuncts into equality, range,
+// rowid and residual buckets. An equality or range on the rowid serves the
+// branch without an index ("SEARCH t USING INTEGER PRIMARY KEY (rowid=?)").
+func (e *DMLExecutor) orClassifyBranchTerm(term sql.Expr, outerCols map[string]bool, colDefs []sql.ColumnDef, rowidTable bool) *orBranchFacts {
+	f := &orBranchFacts{
+		cols:      make(map[string]orConstraint),
+		ranges:    make(map[string]*orRange),
+		eqSubs:    make(map[string][]sql.Expr),
+		rangeSubs: make(map[string][]sql.Expr),
 	}
-	if rowidRng != nil {
-		return &orBranchCandidate{k: 1, rowidRng: rowidRng, residual: residual}
+	for _, sub := range splitAndTerms(term) {
+		if e.orClassifyEquality(f, sub, outerCols, colDefs, rowidTable) {
+			continue
+		}
+		if e.orClassifyRange(f, sub, outerCols, colDefs, rowidTable) {
+			continue
+		}
+		f.residual = append(f.residual, sub)
 	}
-	// A WITHOUT ROWID table's declared PK serves a branch through the row
-	// map (its cell rowids are synthetic): the equality arm keeps the
-	// prefix-branch shape, the range arm the range-branch shape — matched
-	// by column, counted as a seek + Nexts like any branch.
-	if !rowidTable {
-		if pk := ipkColumnName(colDefs); pk != "" {
-			if rng, ok := branchRange[pk]; ok {
-				res := append(residual, rowidRangeSubs...)
-				for col, subs := range rangeSubs {
-					if !strings.EqualFold(col, pk) {
-						res = append(res, subs...)
-					}
-				}
-				for _, subs := range eqSubs {
-					res = append(res, subs...)
-				}
-				return &orBranchCandidate{k: 1, rangeBnd: rng, residual: res}
-			}
-			if eq, ok := branchCols[pk]; ok {
-				res := residual
-				for col, subs := range eqSubs {
-					if !strings.EqualFold(col, pk) {
-						res = append(res, subs...)
-					}
-				}
-				for _, subs := range rangeSubs {
-					res = append(res, subs...)
-				}
-				return &orBranchCandidate{k: 1, prefix: []orConstraint{eq}, residual: res}
-			}
+	return f
+}
+
+// orClassifyEquality files an equality conjunct into the branch or rowid
+// buckets, reporting whether the conjunct was consumed.
+func (e *DMLExecutor) orClassifyEquality(f *orBranchFacts, sub sql.Expr, outerCols map[string]bool, colDefs []sql.ColumnDef, rowidTable bool) bool {
+	col, val, aff, ok := e.extractEquality(sub, outerCols)
+	if !ok {
+		return false
+	}
+	c := orConstraint{Col: col, Val: val, ApplyAffinity: aff}
+	if orRowidTermCol(col, colDefs, rowidTable) {
+		if f.rowidEq == nil {
+			f.rowidEq = &c
+		} else {
+			f.residual = append(f.residual, sub)
+		}
+		return true
+	}
+	if _, dup := f.cols[col]; dup {
+		f.residual = append(f.residual, sub) // a second eq on one column: re-checked per row
+		return true
+	}
+	f.cols[col] = c
+	f.eqSubs[col] = append(f.eqSubs[col], sub)
+	return true
+}
+
+// orClassifyRange files a range conjunct into the branch or rowid buckets,
+// reporting whether the conjunct was consumed.
+func (e *DMLExecutor) orClassifyRange(f *orBranchFacts, sub sql.Expr, outerCols map[string]bool, colDefs []sql.ColumnDef, rowidTable bool) bool {
+	rng, ok := e.extractRange(sub, outerCols)
+	if !ok {
+		return false
+	}
+	if orRowidTermCol(rng.Col, colDefs, rowidTable) {
+		if f.rowidRng == nil {
+			f.rowidRng = rng
+		} else {
+			mergeOrRangeBounds(f.rowidRng, rng)
+		}
+		f.rowidRangeSubs = append(f.rowidRangeSubs, sub)
+		return true
+	}
+	if prev, exists := f.ranges[rng.Col]; exists {
+		mergeOrRangeBounds(prev, rng)
+	} else {
+		f.ranges[rng.Col] = rng
+	}
+	f.rangeSubs[rng.Col] = append(f.rangeSubs[rng.Col], sub)
+	return true
+}
+
+// orRowidDirectProbe routes a rowid equality or range to the table b-tree.
+// A rowid range beside a rowid equality stays residual: the equality pins
+// the row and the range is re-checked per candidate.
+func orRowidDirectProbe(f *orBranchFacts) *orBranchCandidate {
+	if f.rowidEq != nil {
+		f.residual = append(f.residual, f.rowidRangeSubs...)
+		return &orBranchCandidate{k: 1, rowidEq: f.rowidEq, residual: f.residual}
+	}
+	if f.rowidRng != nil {
+		return &orBranchCandidate{k: 1, rowidRng: f.rowidRng, residual: f.residual}
+	}
+	return nil
+}
+
+// orWithoutRowidPKProbe serves a WITHOUT ROWID table's declared PK through
+// the row map (its cell rowids are synthetic). The equality arm keeps the
+// prefix-branch shape, the range arm the range-branch shape.
+func orWithoutRowidPKProbe(f *orBranchFacts, colDefs []sql.ColumnDef, rowidTable bool) *orBranchCandidate {
+	if rowidTable {
+		return nil
+	}
+	pk := ipkColumnName(colDefs)
+	if pk == "" {
+		return nil
+	}
+	if rng, ok := f.ranges[pk]; ok {
+		return orWithoutRowidRangeProbe(f, pk, rng)
+	}
+	if eq, ok := f.cols[pk]; ok {
+		return orWithoutRowidEqProbe(f, pk, eq)
+	}
+	return nil
+}
+
+// orWithoutRowidRangeProbe builds the range branch for a WITHOUT ROWID PK.
+func orWithoutRowidRangeProbe(f *orBranchFacts, pk string, rng *orRange) *orBranchCandidate {
+	res := append(f.residual, f.rowidRangeSubs...)
+	for col, subs := range f.rangeSubs {
+		if !strings.EqualFold(col, pk) {
+			res = append(res, subs...)
 		}
 	}
+	for _, subs := range f.eqSubs {
+		res = append(res, subs...)
+	}
+	return &orBranchCandidate{k: 1, rangeBnd: rng, residual: res}
+}
 
+// orWithoutRowidEqProbe builds the equality-prefix branch for a WITHOUT ROWID PK.
+func orWithoutRowidEqProbe(f *orBranchFacts, pk string, eq orConstraint) *orBranchCandidate {
+	res := f.residual
+	for col, subs := range f.eqSubs {
+		if !strings.EqualFold(col, pk) {
+			res = append(res, subs...)
+		}
+	}
+	for _, subs := range f.rangeSubs {
+		res = append(res, subs...)
+	}
+	return &orBranchCandidate{k: 1, prefix: []orConstraint{eq}, residual: res}
+}
+
+// orBranchPickIndex selects the strongest index branch: an equality prefix
+// (worth more than a range) or a leading-column range when no prefix exists.
+func orBranchPickIndex(f *orBranchFacts, indexes []*schema.Entry, constConstraints []orConstraint) *orBranchCandidate {
 	bestScore := 0
 	cand := &orBranchCandidate{}
 	for _, idx := range indexes {
@@ -440,9 +509,7 @@ func (e *DMLExecutor) bestIndexForOrBranch(term sql.Expr, outerCols map[string]b
 		if len(cols) == 0 {
 			continue
 		}
-		prefix, k, consumed := orBranchPrefix(cols, branchCols, constConstraints)
-		// An equality prefix is worth more than a range: the prefix pins
-		// the index to one key, the range only bounds it.
+		prefix, k, consumed := orBranchPrefix(cols, f.cols, constConstraints)
 		score := k * 2
 		if score > bestScore {
 			bestScore = score
@@ -453,10 +520,8 @@ func (e *DMLExecutor) bestIndexForOrBranch(term sql.Expr, outerCols map[string]b
 			cand.rangeBnd = nil
 			cand.consumedConst = consumed
 		}
-		// A range on the index's leading column serves the branch even
-		// without an equality prefix.
 		if k == 0 && bestScore == 0 {
-			if rng, ok := branchRange[cols[0]]; ok {
+			if rng, ok := f.ranges[cols[0]]; ok {
 				bestScore = 1
 				cand.k = 1
 				cand.index = idx
@@ -470,38 +535,37 @@ func (e *DMLExecutor) bestIndexForOrBranch(term sql.Expr, outerCols map[string]b
 	if cand.k == 0 {
 		return nil
 	}
-	// The prefix consumes the branch equalities whose columns it pinned;
-	// a range branch consumes the leading-column bounds. Everything else —
-	// an equality outside the prefix, a range the branch does not drive —
-	// is re-checked per candidate row (C's residual WHERE): dropping one
-	// would emit rows the predicate rejects (where7-2.2.1's
-	// `g='qponmlk' AND f GLOB 'nopqr*'` planned on t2g leaks the rows the
-	// GLOB rejects).
+	return cand
+}
+
+// orAttachBranchResidual returns every conjunct the chosen prefix/range did
+// not consume as residual re-checks (C's residual WHERE). Dropping one would
+// emit rows the predicate rejects.
+func orAttachBranchResidual(f *orBranchFacts, cand *orBranchCandidate) {
 	consumedEq := make(map[string]bool, len(cand.prefix))
 	consumedRange := make(map[string]bool, 1)
 	if cand.rangeBnd == nil {
 		for _, pc := range cand.prefix {
-			if _, fromBranch := branchCols[pc.Col]; fromBranch {
+			if _, fromBranch := f.cols[pc.Col]; fromBranch {
 				consumedEq[strings.ToLower(pc.Col)] = true
 			}
 		}
 	} else {
 		consumedRange[strings.ToLower(cand.rangeBnd.Col)] = true
 	}
-	for col, subs := range eqSubs {
+	for col, subs := range f.eqSubs {
 		if consumedEq[strings.ToLower(col)] {
 			continue
 		}
-		residual = append(residual, subs...)
+		f.residual = append(f.residual, subs...)
 	}
-	for col, subs := range rangeSubs {
+	for col, subs := range f.rangeSubs {
 		if consumedRange[strings.ToLower(col)] {
 			continue
 		}
-		residual = append(residual, subs...)
+		f.residual = append(f.residual, subs...)
 	}
-	cand.residual = residual
-	return cand
+	cand.residual = f.residual
 }
 
 // extractRange extracts a range constraint on one column: "col > const",
