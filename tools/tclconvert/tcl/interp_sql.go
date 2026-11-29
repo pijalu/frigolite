@@ -676,6 +676,96 @@ func collectsFirstColumn(script string) bool {
 	return column == "$x" || column == "${x}" || column == "$::x" || column == "$column"
 }
 
+// sqlBindScanState is the lexer state while scanning a SQL literal for parameters.
+type sqlBindScanState struct {
+	quote        byte
+	lineComment  bool
+	blockComment bool
+}
+
+// consumeBoundSQLState writes one byte consumed by an active comment or quote.
+func consumeBoundSQLState(b *strings.Builder, sql string, pos *int, s *sqlBindScanState) bool {
+	ch := sql[*pos]
+	switch {
+	case s.lineComment:
+		b.WriteByte(ch)
+		*pos++
+		if ch == '\n' {
+			s.lineComment = false
+		}
+	case s.blockComment:
+		b.WriteByte(ch)
+		*pos++
+		if ch == '*' && *pos < len(sql) && sql[*pos] == '/' {
+			b.WriteByte('/')
+			*pos++
+			s.blockComment = false
+		}
+	case s.quote != 0:
+		b.WriteByte(ch)
+		*pos++
+		if ch == s.quote {
+			if *pos < len(sql) && sql[*pos] == s.quote {
+				b.WriteByte(sql[*pos])
+				*pos++
+			} else {
+				s.quote = 0
+			}
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+// startBoundSQLToken recognizes comment/quote openings and ordinary bytes.
+func startBoundSQLToken(b *strings.Builder, sql string, pos *int, s *sqlBindScanState) bool {
+	if startBoundSQLComment(b, sql, pos, s) {
+		return true
+	}
+	if startBoundSQLQuote(b, sql, pos, s) {
+		return true
+	}
+	if sql[*pos] != '$' {
+		b.WriteByte(sql[*pos])
+		*pos++
+		return true
+	}
+	return false
+}
+
+// startBoundSQLComment opens a line or block comment.
+func startBoundSQLComment(b *strings.Builder, sql string, pos *int, s *sqlBindScanState) bool {
+	if sql[*pos] == '-' && *pos+1 < len(sql) && sql[*pos+1] == '-' {
+		b.WriteString("--")
+		*pos += 2
+		s.lineComment = true
+		return true
+	}
+	if sql[*pos] == '/' && *pos+1 < len(sql) && sql[*pos+1] == '*' {
+		b.WriteString("/*")
+		*pos += 2
+		s.blockComment = true
+		return true
+	}
+	return false
+}
+
+// startBoundSQLQuote opens a quoted string, identifier or bracket name.
+func startBoundSQLQuote(b *strings.Builder, sql string, pos *int, s *sqlBindScanState) bool {
+	ch := sql[*pos]
+	if ch != '\'' && ch != '"' && ch != '`' && ch != '[' {
+		return false
+	}
+	s.quote = ch
+	if ch == '[' {
+		s.quote = ']'
+	}
+	b.WriteByte(ch)
+	*pos++
+	return true
+}
+
 // bindSQLParams replaces Tcl SQLite parameters in braced SQL with literals.
 // A parameter whose value is only known at run time (a query's result) keeps
 // the value it had at conversion time: the marker that identifies the
@@ -691,65 +781,12 @@ func collectsFirstColumn(script string) bool {
 func (i *Interp) bindSQLParams(sql string, localVars map[string]string) string {
 	var b strings.Builder
 	pos := 0
-	var quote byte
-	lineComment, blockComment := false, false
+	var state sqlBindScanState
 	for pos < len(sql) {
-		ch := sql[pos]
-		if lineComment {
-			b.WriteByte(ch)
-			pos++
-			if ch == '\n' {
-				lineComment = false
-			}
+		if consumeBoundSQLState(&b, sql, &pos, &state) {
 			continue
 		}
-		if blockComment {
-			b.WriteByte(ch)
-			pos++
-			if ch == '*' && pos < len(sql) && sql[pos] == '/' {
-				b.WriteByte('/')
-				pos++
-				blockComment = false
-			}
-			continue
-		}
-		if quote != 0 {
-			b.WriteByte(ch)
-			pos++
-			if ch == quote {
-				if pos < len(sql) && sql[pos] == quote {
-					b.WriteByte(sql[pos])
-					pos++
-				} else {
-					quote = 0
-				}
-			}
-			continue
-		}
-		if ch == '-' && pos+1 < len(sql) && sql[pos+1] == '-' {
-			b.WriteString("--")
-			pos += 2
-			lineComment = true
-			continue
-		}
-		if ch == '/' && pos+1 < len(sql) && sql[pos+1] == '*' {
-			b.WriteString("/*")
-			pos += 2
-			blockComment = true
-			continue
-		}
-		if ch == '\'' || ch == '"' || ch == '`' || ch == '[' {
-			quote = ch
-			if ch == '[' {
-				quote = ']'
-			}
-			b.WriteByte(ch)
-			pos++
-			continue
-		}
-		if ch != '$' {
-			b.WriteByte(ch)
-			pos++
+		if startBoundSQLToken(&b, sql, &pos, &state) {
 			continue
 		}
 		if pos+1 < len(sql) && sql[pos+1] == '{' {
@@ -757,13 +794,13 @@ func (i *Interp) bindSQLParams(sql string, localVars map[string]string) string {
 				pos = np
 				continue
 			}
-			b.WriteByte(ch)
+			b.WriteByte('$')
 			pos++
 			continue
 		}
 		j := scanBoundVarName(sql, pos+1)
 		if j == pos+1 {
-			b.WriteByte(ch)
+			b.WriteByte('$')
 			pos++
 			continue
 		}

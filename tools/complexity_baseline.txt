@@ -25,7 +25,6 @@ gocognit	35	pager	(*walWriter).checkpoint	./internal/pager/wal.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocognit	38	tcl	commandDoSelectTests	./tools/tclconvert/tcl/interp_cmds.go
 gocognit	36	tcl	commandLSort	./tools/tclconvert/tcl/interp_sort.go
-gocognit	45	tcl	(*Interp).bindSQLParams	./tools/tclconvert/tcl/interp_sql.go
 gocognit	34	tcl	(*Interp).stmtCollectWhileShape	./tools/tclconvert/tcl/interp_stmt.go
 gocognit	34	tcl	ScriptVarReads	./tools/tclconvert/tcl/interp_stmt.go
 gocognit	39	tcl	tclIsWellFormedList	./tools/tclconvert/tcl/interp_string.go
@@ -108,7 +107,6 @@ gocyclo	17	tcl	commandSQLite3	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	parseTclFormatSpec	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	32	tcl	commandLSort	./tools/tclconvert/tcl/interp_sort.go
-gocyclo	28	tcl	(*Interp).bindSQLParams	./tools/tclconvert/tcl/interp_sql.go
 gocyclo	24	tcl	(*Interp).cmdDoExecSQL	./tools/tclconvert/tcl/interp_sql.go
 gocyclo	19	tcl	(*Interp).dbEval	./tools/tclconvert/tcl/interp_sql.go
 gocyclo	18	tcl	(*Interp).PreScanCallbackTargets	./tools/tclconvert/tcl/interp_stmt.go
