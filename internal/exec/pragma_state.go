@@ -283,37 +283,7 @@ func (e *Engine) lockingModeSetAll(m string) {
 		if dbCtx == nil || dbCtx.Pager == nil || dbCtx.Pager.WALHeapMemory() {
 			continue
 		}
-		// The heap conversion (bNoShm's observable result — e_wal 2.1.2's
-		// {0 1}) goes with C's pagerOpenWal pagerExclusiveLock (pager.c:7588):
-		// another connection's persistent holds (its WAL-mode file-SHARED, a
-		// transaction SHARED, or an EXCLUSIVE mark) block the acquisition, so
-		// the conversion is withheld and the shm choreography applies (C's
-		// pagerLockDb would fail the statement at pager.c:5932 instead).
-		// Only the default fine-grained style models file locks this way.
-		allow := e.lockStyle == LockStyleDefault
-		if m == "exclusive" {
-			if key := e.dbLockKey(dbCtx); key != "" {
-				if _, blocked := lockreg.Global.ExclusiveLockedByOther(key, e.connID); blocked {
-					allow = false
-				} else if lockreg.Global.WALFileSharedByOther(key, e.connID) ||
-					lockreg.Global.SharedTxByOther(key, e.connID) {
-					allow = false
-				}
-			}
-		}
-		if converted := dbCtx.Pager.SetWALExclusiveRequested(m == "exclusive", allow); converted {
-			// pager.c:7588-7590: the EXCLUSIVE lock taken before the WAL open
-			// is held for the connection's life (pager.c:2158 skips the unlock
-			// while exclusiveMode) — db2's later reads fail "database is
-			// locked" (e_wal 2.2.2/2.3.2).
-			if key := e.dbLockKey(dbCtx); key != "" {
-				lockreg.Global.SetExclusive(key, e.connID, true)
-				if e.walExclusiveFileHeld == nil {
-					e.walExclusiveFileHeld = make(map[string]bool)
-				}
-				e.walExclusiveFileHeld[key] = true
-			}
-		}
+		e.applyWALExclusiveMode(dbCtx, m)
 	}
 	if m == "normal" && !strings.EqualFold(e.currentLockingMode("main"), "exclusive") {
 		// Reverting to normal releases the never-unlocked SHARED
@@ -322,6 +292,48 @@ func (e *Engine) lockingModeSetAll(m string) {
 		// set: MAIN's pager stays exclusive and keeps its locks.
 		e.clearPersistentShared()
 	}
+}
+
+// applyWALExclusiveMode asks a pager to convert to/from exclusive WAL mode
+// and records the never-unlocked file hold when conversion succeeds.
+func (e *Engine) applyWALExclusiveMode(dbCtx *DatabaseContext, m string) {
+	exclusive := m == "exclusive"
+	if dbCtx.Pager.SetWALExclusiveRequested(exclusive, e.walExclusiveAllow(dbCtx, exclusive)) {
+		e.recordWALExclusiveHold(e.dbLockKey(dbCtx))
+	}
+}
+
+// walExclusiveAllow mirrors pagerOpenWal pagerExclusiveLock (pager.c:7588):
+// only the default fine-grained lock style models persistent file holds, and
+// another connection's WAL-mode SHARED, transaction SHARED, or EXCLUSIVE mark
+// blocks the conversion.
+func (e *Engine) walExclusiveAllow(dbCtx *DatabaseContext, exclusive bool) bool {
+	allow := e.lockStyle == LockStyleDefault
+	if !exclusive {
+		return allow
+	}
+	if key := e.dbLockKey(dbCtx); key != "" {
+		if _, blocked := lockreg.Global.ExclusiveLockedByOther(key, e.connID); blocked {
+			return false
+		}
+		if lockreg.Global.WALFileSharedByOther(key, e.connID) || lockreg.Global.SharedTxByOther(key, e.connID) {
+			return false
+		}
+	}
+	return allow
+}
+
+// recordWALExclusiveHold keeps the EXCLUSIVE file lock for the connection's
+// life (pager.c:2158 skips the unlock while exclusiveMode).
+func (e *Engine) recordWALExclusiveHold(key string) {
+	if key == "" {
+		return
+	}
+	lockreg.Global.SetExclusive(key, e.connID, true)
+	if e.walExclusiveFileHeld == nil {
+		e.walExclusiveFileHeld = make(map[string]bool)
+	}
+	e.walExclusiveFileHeld[key] = true
 }
 
 // lockingModeSetOne applies a schema-qualified PRAGMA <db>.locking_mode = X:
@@ -339,28 +351,8 @@ func (e *Engine) lockingModeSetOne(schema, m string) {
 	}
 	e.setSchemaLockingMode(upper, m)
 	if ctx := e.GetDB(upper); ctx != nil && ctx.Pager != nil {
-		// The heap conversion gate mirrors lockingModeSetAll's (C's
-		// pagerOpenWal pagerExclusiveLock — the same persistent holds block).
-		allow := e.lockStyle == LockStyleDefault
-		if m == "exclusive" {
-			if key := e.dbLockKey(ctx); key != "" {
-				if _, blocked := lockreg.Global.ExclusiveLockedByOther(key, e.connID); blocked {
-					allow = false
-				} else if lockreg.Global.WALFileSharedByOther(key, e.connID) ||
-					lockreg.Global.SharedTxByOther(key, e.connID) {
-					allow = false
-				}
-			}
-		}
-		if converted := ctx.Pager.SetWALExclusiveRequested(m == "exclusive", allow); converted {
-			if key := e.dbLockKey(ctx); key != "" {
-				lockreg.Global.SetExclusive(key, e.connID, true)
-				if e.walExclusiveFileHeld == nil {
-					e.walExclusiveFileHeld = make(map[string]bool)
-				}
-				e.walExclusiveFileHeld[key] = true
-			}
-		}
+		// The heap conversion gate mirrors lockingModeSetAll's shared helper.
+		e.applyWALExclusiveMode(ctx, m)
 	}
 	if m == "normal" && upper == "MAIN" {
 		// Reverting MAIN to normal releases the never-unlocked
