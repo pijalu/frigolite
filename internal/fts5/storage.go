@@ -156,17 +156,45 @@ func (t *Table) loadConfigValues() error {
 // delete path; version records the format the shadow blobs were written
 // with).
 func (t *Table) applyLoadedConfigRow(key string, val interface{}) {
+	if key == "rank" {
+		t.applyLoadedRankConfig(val)
+		return
+	}
+	if t.applyLoadedBoolConfig(key, val) {
+		return
+	}
+	if t.applyLoadedIntConfigA(key, val) {
+		return
+	}
+	t.applyLoadedIntConfigB(key, val)
+}
+
+// applyLoadedRankConfig parses the rank specification; invalid values leave
+// the previously loaded rank setting untouched.
+func (t *Table) applyLoadedRankConfig(val interface{}) {
+	if spec, ok := val.(string); ok {
+		if parsed, perr := ParseRankSpec(spec); perr == nil {
+			t.cfg.Rank = *parsed
+		}
+	}
+}
+
+// applyLoadedBoolConfig handles the boolean stored-config fields. It reports
+// whether key was one of them.
+func (t *Table) applyLoadedBoolConfig(key string, val interface{}) bool {
+	if key != "secure-delete" {
+		return false
+	}
+	if v, ok := asInt64(val); ok {
+		t.cfg.SecureDelete = v != 0
+	}
+	return true
+}
+
+// applyLoadedIntConfigA handles the first group of integer stored-config
+// fields and reports whether key was one of them.
+func (t *Table) applyLoadedIntConfigA(key string, val interface{}) bool {
 	switch key {
-	case "rank":
-		if spec, ok := val.(string); ok {
-			if parsed, perr := ParseRankSpec(spec); perr == nil {
-				t.cfg.Rank = *parsed
-			}
-		}
-	case "secure-delete":
-		if v, ok := asInt64(val); ok {
-			t.cfg.SecureDelete = v != 0
-		}
 	case "version":
 		if v, ok := asInt64(val); ok {
 			t.cfg.FormatVersion = int(v)
@@ -183,6 +211,15 @@ func (t *Table) applyLoadedConfigRow(key string, val interface{}) {
 		if v, ok := asInt64(val); ok {
 			t.cfg.Automerge = v
 		}
+	default:
+		return false
+	}
+	return true
+}
+
+// applyLoadedIntConfigB handles the remaining merge-control integer fields.
+func (t *Table) applyLoadedIntConfigB(key string, val interface{}) {
+	switch key {
 	case "usermerge":
 		if v, ok := asInt64(val); ok {
 			t.cfg.Usermerge = v
@@ -386,7 +423,9 @@ func (t *Table) restoreMaxRowid() {
 }
 
 // beUint32/beUint64 read big-endian integers.
-func beUint32(b []byte) uint32 { return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]) }
+func beUint32(b []byte) uint32 {
+	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+}
 func beUint64(b []byte) uint64 {
 	return uint64(beUint32(b[0:4]))<<32 | uint64(beUint32(b[4:8]))
 }
