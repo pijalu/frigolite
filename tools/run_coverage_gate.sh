@@ -17,9 +17,11 @@ go test -c -covermode=set -cover -o "$work/frigolite.test" .
 
 echo "== run sharded JSON harness with coverage =="
 set +e
-FRIGOLITE_COVERDATA=1 FRIGOLITE_SHARD_QUIET=1 \
+# Many single-threaded shard processes each spin up 12 Go GC workers; cap the
+# per-process parallelism so the coverage gate stays under CI time budgets.
+GOMAXPROCS=2 FRIGOLITE_COVERDATA=1 FRIGOLITE_SHARD_QUIET=1 \
   FRIGOLITE_SHARD_TIMEOUT="${FRIGOLITE_SHARD_TIMEOUT:-30m}" \
-  bash tools/run_json_shards.sh "$work/frigolite.test" 24 2>&1 | tee "$work/runner.log"
+  bash tools/run_json_shards.sh "$work/frigolite.test" 16 2>&1 | tee "$work/runner.log"
 runner_status=${PIPESTATUS[0]}
 set -e
 echo "runner status=$runner_status (known baseline leaves are expected)"

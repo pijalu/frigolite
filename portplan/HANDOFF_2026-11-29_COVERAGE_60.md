@@ -13,7 +13,7 @@ harness leaves: current=1015 baseline=1028 NEW=0 STOCHASTIC=0 GONE=13
 Coverage: 67.9% (threshold 60.0%)
 ```
 
-Full gate wall time ~182s (was >300s). No engine code was changed.
+Full gate wall time ~171s (was >300s). No engine code was changed.
 
 ## What changed and why
 
@@ -43,16 +43,17 @@ Full gate wall time ~182s (was >300s). No engine code was changed.
 
 3. **Gate runtime fix** — `tools/run_json_shards.sh` heartbeat slept 300s;
    `kill`+`wait` on that subshell blocked until the child woke, so the gate
-   sat idle after all shards finished. Changed to `sleep 30`. Added opt-in
+   sat idle after all shards finished. Changed to `sleep 5`. Added opt-in
    `FRIGOLITE_SHARD_QUIET` (go test still emits `--- FAIL:` leaves, which is
-   all `check_harness_leaves.sh` reads). Coverage gate runs 24 shards instead
-   of 12 to split the heavy `vacuummem`/`alterdropcol`/`changes` families.
-   CI's separate 48-way shard + merge path is untouched by the local count.
+   all `check_harness_leaves.sh` reads). Coverage gate runs 16 shards with
+   `GOMAXPROCS=2` to split the heavy `vacuummem`/`alterdropcol`/`changes`
+   families without oversubscribing the 12-core host. CI's separate 48-way
+   shard + merge path is untouched by the local count.
 
 ## Verification evidence
 
-- `bash tools/run_coverage_gate.sh` → EXIT=0, real 12→24-shard coverdata
-  merged to 67.9%, leaf NEW=0, 3m02s wall.
+- `bash tools/run_coverage_gate.sh` → EXIT=0, real 16-shard coverdata
+  merged to 67.9%, leaf NEW=0, 2m51s wall.
 - `go build ./...`, `go vet ./frigodb/ ./internal/storage/ ./internal/util/`,
   `staticcheck ./frigodb/ ./internal/storage/ ./internal/util/` (exit 0 —
   the deprecated `driver.Stmt.Exec/Query` calls are made through the concrete

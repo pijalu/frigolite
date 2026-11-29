@@ -28,15 +28,16 @@ appending.
 - **Shard-runner heartbeat cleanup was a 300s gate tax**: the runner's
   `kill $heartbeat_pid; wait $heartbeat_pid` blocked until its `sleep 300`
   sub-child woke, even after every shard had finished. `run_dir` printed, then
-  the script sat idle for the rest of the 300s. `sleep 30` bounds that cleanup
-  to <=30s; the full gate now completes in ~182s (was >300s and tripped
+  the script sat idle for the rest of the 300s. `sleep 5` bounds that cleanup
+  to <=5s; the full gate now completes in ~171s (was >300s and tripped
   command timeouts). Do not raise the sleep without a non-blocking kill of its
   child. `FRIGOLITE_SHARD_QUIET=1` (coverage gate only) drops the ~700k `-test.v`
   PASS lines; go test still prints `--- FAIL:` leaf lines, so
-  `check_harness_leaves.sh` stays authoritative. The coverage gate runs 24
-  shards (12 cores: the 12-shard split put vacuummem+alterdropcol+changes on
-  one shard; 24 cuts the critical path). CI's 48-way shard/merge path is
-  separate and unchanged by the local shard count.
+  `check_harness_leaves.sh` stays authoritative. The coverage gate runs 16
+  shards with `GOMAXPROCS=2` (12 cores: 12 shards put
+  vacuummem+alterdropcol+changes on one shard; 48-way oversubscribed the core
+  count; 16 is the measured best). CI's 48-way shard/merge path is separate
+  and unchanged by the local shard count.
 - The shard runner leaves all coverdata under `frigolite-shards.*` in TMPDIR,
   so the merge/threshold tail can be verified independently from the persisted
   artifacts. Verify the leaf check separately

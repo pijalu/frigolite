@@ -82,7 +82,7 @@ for ((start = offset; start < last; start += parallel)); do
   # A heartbeat keeps CI progress visible and prevents an idle-step kill.
   (
     while :; do
-      sleep 30
+      sleep 5
       alive=0
       for pid in "${batch_pids[@]}"; do
         if kill -0 "$pid" 2>/dev/null; then
