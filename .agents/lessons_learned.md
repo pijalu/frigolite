@@ -3333,3 +3333,10 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   in a separate local before installing the defer. Returning `nil` for that
   named resource on a bail overwrites it before the defer runs, so a guard like
   `if !ok { w.release() }` dereferences nil. Capture `window := w` first.
+  - Strict no-NEW comparison must use the SAME file set in current and HEAD.
+    gocyclo on the whole directory picks up ignored/generated files (e.g.
+    `tools/go-lemon/sql_select_test.go`) that a fresh HEAD worktree lacks, which
+    shows up as spurious `NEW` findings (`main lexSQL`, `main kwCode`). Drive it
+    with `git ls-files '*.go' | xargs -0 env PATH=... gocyclo -over 12` in BOTH
+    trees; remember `xargs -0 PATH=... cmd` execs a nonexistent command — use
+    `env PATH=... cmd`.

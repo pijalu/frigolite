@@ -20,7 +20,6 @@ gocyclo	16	execquery	parseRecordSerialTypesOffsetsInto	./internal/execquery/sele
 gocyclo	18	execquery	classifyVtabRowValue	./internal/execquery/vtab_bestindex.go
 gocyclo	17	fts	fts3GetNextToken	./internal/fts/exprtest.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
-gocyclo	19	pager	(*Pager).flushFilePagesLocked	./internal/pager/pagercommit.go
 gocyclo	17	pager	openPager	./internal/pager/pageropen.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
 gocyclo	18	pager	(*walWriter).walIndexRecoverRead	./internal/pager/walrecover.go

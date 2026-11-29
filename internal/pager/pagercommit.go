@@ -429,16 +429,8 @@ func (p *Pager) flushFilePagesLocked(superJournal string) error {
 		// nothing to record in the journal. The journal file may still
 		// be open from a previous flush cycle (PERSIST/TRUNCATE keep
 		// the file open across COMMITs). Only PERSIST needs
-		// re-finalisation here to honour journal_size_limit; TRUNCATE
-		// and DELETE already finalised at COMMIT (DELETE closed +
-		// unlinked, TRUNCATE left an open zero-length file that does
-		// not need re-truncation).
-		if p.journalFile != nil && p.journalMode == "persist" {
-			if err := p.finalizeRollbackJournalLockedMulti(superJournal != ""); err != nil {
-				return err
-			}
-		}
-		return nil
+		// re-finalisation here to honour journal_size_limit.
+		return p.flushEmptyDirtyJournalLocked(superJournal)
 	}
 	// Open the rollback journal (test.db-journal) for this COMMIT. For
 	// modes that don't use a file (memory/off/wal) the helper is a
@@ -458,32 +450,12 @@ func (p *Pager) flushFilePagesLocked(superJournal string) error {
 	// any page moved — same rollback-on-failure shape as a mid-loop
 	// refusal, minus the partial writes).
 	order := p.flushOrderLocked()
-	var maxEnd int64
-	for _, pageNum := range order {
-		if e := int64(pageNum) * int64(p.pageSize); e > maxEnd {
-			maxEnd = e
-		}
+	if err := p.checkFlushPageGrowthLocked(order); err != nil {
+		return err
 	}
-	if maxEnd > p.fileSize {
-		if err := quota.CheckDBFileGrowth(p.path, maxEnd); err != nil {
-			_ = p.rollbackFromJournalLocked()
-			return err
-		}
-	}
-	flushedPage1 := false
-	for _, pageNum := range order {
-		if pageNum == 1 {
-			flushedPage1 = true
-		}
-		if err := p.flushPage(pageNum); err != nil {
-			// pager.c: a failed commit phase-one rolls the
-			// transaction back — journal playback restores the
-			// before-images of the pages already written and
-			// unlinks the journal. Without this, the journal fd
-			// lingers open with a half-written main database.
-			_ = p.rollbackFromJournalLocked()
-			return err
-		}
+	flushedPage1, err := p.flushDirtyPageListLocked(order)
+	if err != nil {
+		return err
 	}
 	// C's CommitPhaseOne tail: the database file sync (xSync) after the
 	// dirty pages reach the file, when the synchronous level is not OFF
@@ -507,22 +479,14 @@ func (p *Pager) flushFilePagesLocked(superJournal string) error {
 	// deletion — vdbeaux.c: the commit point is the super-journal xDelete,
 	// and the per-database journals must still carry their pointers and
 	// exist when the fixture's save fires there).
-	if superJournal == "" {
-		// Finalise the journal after every dirty page is on disk: DELETE
-		// unlinks, TRUNCATE zeroes, PERSIST truncates to journal_size_limit,
-		// MEMORY/OFF are no-ops (no file was created). This mirrors pager.c
-		// pager_end_transaction / sqlite3PagerCommitPhaseOne.
-		if err := p.finalizeRollbackJournalLockedMulti(false); err != nil {
-			return err
-		}
-	} else if p.journalFile != nil {
-		// pager.c writeSuperJournal: the trailing pointer block makes this
-		// journal's playback conditional on the super-journal's existence.
-		if err := p.AppendSuperJournalPointer(journalPath(p.path), superJournal); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Finalise the journal after every dirty page is on disk: DELETE
+	// unlinks, TRUNCATE zeroes, PERSIST truncates to journal_size_limit,
+	// MEMORY/OFF are no-ops (no file was created). This mirrors pager.c
+	// pager_end_transaction / sqlite3PagerCommitPhaseOne. With a
+	// super-journal the trailing pointer block defers finalisation to
+	// CommitPhaseTwo (exec's commitFlushAllPagers finalizes after the
+	// super-journal's deletion).
+	return p.finishCommitJournalLocked(superJournal)
 }
 
 // FinalizeJournal is CommitPhaseTwo's journal tail (pager_end_transaction):
