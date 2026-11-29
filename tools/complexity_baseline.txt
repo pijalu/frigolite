@@ -1,7 +1,6 @@
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	16	btree	(*BTree).indexBalanceRoom	./internal/btree/btree_index_balance_window.go
 gocyclo	16	exec	forEachRaiseChild	./internal/exec/engine_raise_check.go
-gocyclo	17	exec	(*Engine).materializePragmaStats	./internal/exec/pragma_table.go
 gocyclo	16	execddl	renamedColumnInUpdateFromSubquery	./internal/execddl/alter_rename.go
 gocyclo	16	execddl	(*DDLExecutor).execCreateVirtualTable	./internal/execddl/ddl_vtab.go
 gocyclo	16	execdml	(*DMLExecutor).execDeleteInner	./internal/execdml/delete.go

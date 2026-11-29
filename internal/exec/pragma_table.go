@@ -6,6 +6,7 @@ import (
 
 	"github.com/pijalu/frigolite/internal/execquery"
 	"github.com/pijalu/frigolite/internal/function"
+	"github.com/pijalu/frigolite/internal/schema"
 	"github.com/pijalu/frigolite/internal/sql"
 	"github.com/pijalu/frigolite/internal/storage"
 	"github.com/pijalu/frigolite/internal/util"
@@ -305,32 +306,47 @@ func (e *Engine) materializePragmaStats() ([]sql.ColumnDef, [][]interface{}, err
 		if entry.Type != "table" || strings.HasPrefix(strings.ToLower(entry.Name), "sqlite_") {
 			continue
 		}
-		flags := int64(0)
-		if e.statsUsed[strings.ToLower(entry.Name)] {
-			flags |= 0x100
+		rows = append(rows, []interface{}{entry.Name, nil, e.pragmaStatsTableFlags(entry.Name, stat1Rows)})
+		rows = append(rows, pragmaStatsIndexRows(entries, stat1Rows, entry.Name)...)
+	}
+	return cols, rows, nil
+}
+
+// pragmaStatsTableFlags reports the table flags: 0x100 when stats were used by
+// the planner, 0x10 when a sqlite_stat1 row has a nil index name.
+func (e *Engine) pragmaStatsTableFlags(tableName string, stat1Rows [][]interface{}) int64 {
+	flags := int64(0)
+	if e.statsUsed[strings.ToLower(tableName)] {
+		flags |= 0x100
+	}
+	for _, stat := range stat1Rows {
+		if len(stat) > 1 && strings.EqualFold(fmt.Sprint(stat[0]), tableName) && stat[1] == nil {
+			flags |= 0x10
+			break
 		}
+	}
+	return flags
+}
+
+// pragmaStatsIndexRows emits one stats row per index on tableName, marking
+// 0x10 when sqlite_stat1 carries a row for that (table, index) pair.
+func pragmaStatsIndexRows(entries []*schema.Entry, stat1Rows [][]interface{}, tableName string) [][]interface{} {
+	var rows [][]interface{}
+	for _, idx := range entries {
+		if idx.Type != "index" || !strings.EqualFold(idx.TblName, tableName) {
+			continue
+		}
+		idxFlags := int64(0)
 		for _, stat := range stat1Rows {
-			if len(stat) > 1 && strings.EqualFold(fmt.Sprint(stat[0]), entry.Name) && stat[1] == nil {
-				flags |= 0x10
+			if len(stat) > 1 && strings.EqualFold(fmt.Sprint(stat[0]), tableName) &&
+				strings.EqualFold(fmt.Sprint(stat[1]), idx.Name) {
+				idxFlags |= 0x10
 				break
 			}
 		}
-		rows = append(rows, []interface{}{entry.Name, nil, flags})
-		for _, idx := range entries {
-			if idx.Type != "index" || !strings.EqualFold(idx.TblName, entry.Name) {
-				continue
-			}
-			idxFlags := int64(0)
-			for _, stat := range stat1Rows {
-				if len(stat) > 1 && strings.EqualFold(fmt.Sprint(stat[0]), entry.Name) && strings.EqualFold(fmt.Sprint(stat[1]), idx.Name) {
-					idxFlags |= 0x10
-					break
-				}
-			}
-			rows = append(rows, []interface{}{entry.Name, idx.Name, idxFlags})
-		}
+		rows = append(rows, []interface{}{tableName, idx.Name, idxFlags})
 	}
-	return cols, rows, nil
+	return rows
 }
 
 // materializePragmaIntegrityCheck materializes table-valued integrity checks.
