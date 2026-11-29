@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/pijalu/frigolite/internal/fts"
-	"github.com/pijalu/frigolite/internal/parse"
 	"github.com/pijalu/frigolite/internal/rename"
 	"github.com/pijalu/frigolite/internal/schema"
 	"github.com/pijalu/frigolite/internal/sql"
@@ -507,59 +506,12 @@ func findForeignKeyColumnRanges(source, tableName, oldName string) []RenameRange
 }
 
 func renameColumnInTableSQL(source, oldName, newName, tableName, objectName string, column int, quotedName string) (string, error) {
-	ctx := &RenameContext{OldName: oldName, NewName: newName, QuotedNew: quotedName, TableName: tableName}
-	ranges, err := FindRenameTokens(source, ctx)
-	if err != nil {
-		return "", err
+	ranges, result, done, err := renameTableSQLPreamble(source, oldName, newName, tableName, objectName, quotedName)
+	if done {
+		return result, err
 	}
-	statements, err := parse.ParseSQL(source)
-	if err != nil || len(statements) != 1 {
-		return "", err
-	}
-	create, ok := statements[0].(*sql.CreateTableStmt)
-	if !ok {
-		return "", nil
-	}
-	ranges = append(ranges, findForeignKeyColumnRanges(source, tableName, oldName)...)
-	if !strings.EqualFold(create.Name, objectName) {
-		return ApplyRenames(source, ranges, quotedName), nil
-	}
-	tokenizer := sql.NewTokenizer(source)
-	tokens := make([]sql.Token, 0, 32)
-	for {
-		token := tokenizer.Next()
-		if token.Type == sql.TokenEOF || token.Type == sql.TokenError {
-			break
-		}
-		tokens = append(tokens, token)
-	}
-	depth, columnIndex, targetToken := 0, 0, -1
-	inDefinitions := false
-	for i, token := range tokens {
-		if token.Type == sql.TokenLParen {
-			depth++
-			if depth == 1 {
-				inDefinitions = true
-				if i+1 < len(tokens) {
-					targetToken = i + 1
-				}
-			}
-			continue
-		}
-		if token.Type == sql.TokenRParen {
-			depth--
-			if depth == 0 {
-				inDefinitions = false
-			}
-			continue
-		}
-		if inDefinitions && depth == 1 && token.Type == sql.TokenComma {
-			columnIndex++
-			if columnIndex == column && i+1 < len(tokens) {
-				targetToken = i + 1
-			}
-		}
-	}
+	tokens := renameSourceTokens(source)
+	targetToken := renameTableDefinitionToken(tokens, column)
 	if targetToken < 0 || targetToken >= len(tokens) || !strings.EqualFold(tokens[targetToken].Value, oldName) {
 		return "", nil
 	}
