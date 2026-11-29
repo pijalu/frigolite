@@ -177,6 +177,33 @@ func (t *BTree) planIndexBalanceCascade(plan *indexBalanceParentPlan) ([]*indexB
 // rightmost field, so no child-split fold is needed. carried positions are
 // re-mapped after the merge sort by payload identity.
 func (t *BTree) gatherIndexInteriorOverride(parentPg *pager.Page, parent *storage.BTreePage, parentCo, ptrBase int, g *indexBalanceGather, anchorPgno uint32, anchorEntries []interiorEntry, anchorRight uint32, carriedIn map[int]int, trailingIn int) (*indexInteriorWindow, bool, error) {
+	w := newInteriorOverrideWindow(parentPg, parent, parentCo, ptrBase, g)
+	_, anchorStart, ok, err := t.gatherInteriorOverridePages(
+		w, parentPg, ptrBase, g, anchorPgno, anchorEntries, anchorRight)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	marks, ok := buildInteriorOverrideMarks(w, anchorStart, carriedIn, trailingIn)
+	if !ok {
+		return nil, false, nil
+	}
+	if !t.applyInteriorOverrideMarks(w, marks) {
+		return nil, false, nil
+	}
+	return w, true, nil
+}
+
+// interiorOverrideMark tracks a payload whose output position must be found
+// after the merged entries are sorted.
+type interiorOverrideMark struct {
+	payload   []byte
+	bi        int
+	trail     bool
+	anchorDiv bool
+}
+
+// newInteriorOverrideWindow allocates the window and its parallel arrays.
+func newInteriorOverrideWindow(parentPg *pager.Page, parent *storage.BTreePage, parentCo, ptrBase int, g *indexBalanceGather) *indexInteriorWindow {
 	w := &indexInteriorWindow{
 		parentPg: parentPg, parent: parent, parentCo: parentCo, ptrBase: ptrBase,
 		pages: g.pages, outPages: g.pages, gather: g, coff: make([]int, len(g.pages)),
@@ -185,43 +212,40 @@ func (t *BTree) gatherIndexInteriorOverride(parentPg *pager.Page, parent *storag
 		trailingPos: -1, anchorDivPos: -1,
 	}
 	w.outCo = w.coff
-	anchorIdx := -1
-	anchorStart := 0
+	return w
+}
+
+// gatherInteriorOverridePages merges the sibling pages with the anchor's
+// parent-supplied entries and appended boundary dividers.
+func (t *BTree) gatherInteriorOverridePages(
+	w *indexInteriorWindow, parentPg *pager.Page, ptrBase int, g *indexBalanceGather,
+	anchorPgno uint32, anchorEntries []interiorEntry, anchorRight uint32,
+) (int, int, bool, error) {
+	anchorIdx, anchorStart := -1, 0
 	for i, ip := range g.pages {
 		ipCo := contentOffset(ip.PageNum)
 		w.coff[i] = ipCo
 		ipPage, err := storage.ParsePage(ip.Data, int(t.pageSize), ipCo)
 		if err != nil {
-			return nil, false, err
+			return 0, 0, false, err
 		}
 		if ipPage.PageType != storage.PageTypeInteriorIndex {
-			return nil, false, nil
+			return 0, 0, false, nil
 		}
-		var entries []interiorEntry
-		w.rightmost[i] = ipPage.RightmostPtr
+		entries, rightmost := t.interiorOverridePageEntries(
+			ip, ipPage, ipCo, anchorPgno, anchorEntries, anchorRight)
 		if ip.PageNum == anchorPgno {
 			anchorIdx = i
 			anchorStart = len(w.entries)
-			entries = append([]interiorEntry(nil), anchorEntries...)
-			w.rightmost[i] = anchorRight
-		} else {
-			entries = t.collectInteriorEntries(ip, ipCo+cellPtrOffset(ipPage.PageType)-8, ipPage)
-			// collectInteriorEntries returns payload views into the sibling
-			// page, which the cascade rewrites; the merged array must own them.
-			for i := range entries {
-				entries[i].payload = append([]byte(nil), entries[i].payload...)
-			}
 		}
+		w.rightmost[i] = rightmost
 		start := len(w.entries)
-		for _, e := range entries {
-			w.entries = append(w.entries, e)
-			w.sizes = append(w.sizes, t.dividerCellLen(e.splitResult(t.isTable)))
-		}
+		t.appendInteriorOverrideEntries(w, entries)
 		divPos := -1
 		if i < len(g.boundaries) {
-			payload, perr := t.indexBalancePayload(parentPg, ptrBase, g.boundaries[i])
-			if perr != nil {
-				return nil, false, perr
+			payload, err := t.indexBalancePayload(parentPg, ptrBase, g.boundaries[i])
+			if err != nil {
+				return 0, 0, false, err
 			}
 			divider := interiorEntry{leftChild: w.rightmost[i], payload: payload}
 			w.entries = append(w.entries, divider)
@@ -235,63 +259,92 @@ func (t *BTree) gatherIndexInteriorOverride(parentPg *pager.Page, parent *storag
 		}
 	}
 	if anchorIdx < 0 {
-		return nil, false, nil
+		return 0, 0, false, nil
 	}
-	// Remap the carried edit, the trailing survivor and the divider appended
-	// after the anchor (which inherited its placeholder rightmost) by payload
-	// identity after the merge sort.
-	type carryMark struct {
-		payload   []byte
-		bi        int
-		trail     bool
-		anchorDiv bool
+	return anchorIdx, anchorStart, true, nil
+}
+
+// interiorOverridePageEntries resolves one page's entries and right pointer.
+func (t *BTree) interiorOverridePageEntries(
+	ip *pager.Page, ipPage *storage.BTreePage, ipCo int,
+	anchorPgno uint32, anchorEntries []interiorEntry, anchorRight uint32,
+) ([]interiorEntry, uint32) {
+	if ip.PageNum == anchorPgno {
+		return append([]interiorEntry(nil), anchorEntries...), anchorRight
 	}
-	var marks []carryMark
+	entries := t.collectInteriorEntries(ip, ipCo+cellPtrOffset(ipPage.PageType)-8, ipPage)
+	for i := range entries {
+		entries[i].payload = append([]byte(nil), entries[i].payload...)
+	}
+	return entries, ipPage.RightmostPtr
+}
+
+// appendInteriorOverrideEntries appends entries and their divider sizes.
+func (t *BTree) appendInteriorOverrideEntries(w *indexInteriorWindow, entries []interiorEntry) {
+	for _, e := range entries {
+		w.entries = append(w.entries, e)
+		w.sizes = append(w.sizes, t.dividerCellLen(e.splitResult(t.isTable)))
+	}
+}
+
+// buildInteriorOverrideMarks locates the carried payloads before sorting.
+func buildInteriorOverrideMarks(
+	w *indexInteriorWindow, anchorStart int, carriedIn map[int]int, trailingIn int,
+) ([]interiorOverrideMark, bool) {
+	var marks []interiorOverrideMark
 	for pos, bi := range carriedIn {
 		abs := anchorStart + pos
 		if abs >= len(w.entries) {
-			return nil, false, nil
+			return nil, false
 		}
-		marks = append(marks, carryMark{payload: w.entries[abs].payload, bi: bi})
+		marks = append(marks, interiorOverrideMark{payload: w.entries[abs].payload, bi: bi})
 	}
 	if trailingIn >= 0 {
 		abs := anchorStart + trailingIn
 		if abs >= len(w.entries) {
-			return nil, false, nil
+			return nil, false
 		}
-		marks = append(marks, carryMark{payload: w.entries[abs].payload, bi: -1, trail: true})
+		marks = append(marks, interiorOverrideMark{payload: w.entries[abs].payload, bi: -1, trail: true})
 	}
 	if w.anchorDivPos >= 0 {
-		marks = append(marks, carryMark{payload: w.entries[w.anchorDivPos].payload, bi: -1, anchorDiv: true})
+		marks = append(marks, interiorOverrideMark{payload: w.entries[w.anchorDivPos].payload, bi: -1, anchorDiv: true})
 	}
+	return marks, true
+}
+
+// applyInteriorOverrideMarks sorts entries and relocates marked payloads.
+func (t *BTree) applyInteriorOverrideMarks(w *indexInteriorWindow, marks []interiorOverrideMark) bool {
 	sort.SliceStable(w.entries, func(i, j int) bool {
 		return t.compareKey(w.entries[i].payload, w.entries[j].payload) < 0
 	})
-	// sizes is indexed positionally by the pack; realign it after the sort.
 	for i := range w.entries {
 		w.sizes[i] = t.dividerCellLen(w.entries[i].splitResult(t.isTable))
 	}
 	for _, m := range marks {
-		found := false
-		for pos := range w.entries {
-			if samePayload(w.entries[pos].payload, m.payload) {
-				switch {
-				case m.trail:
-					w.trailingPos = pos
-				case m.anchorDiv:
-					w.anchorDivPos = pos
-				default:
-					w.carried[pos] = m.bi
-				}
-				found = true
-				break
-			}
-		}
+		pos, found := findInteriorOverridePayload(w.entries, m.payload)
 		if !found {
-			return nil, false, nil
+			return false
+		}
+		switch {
+		case m.trail:
+			w.trailingPos = pos
+		case m.anchorDiv:
+			w.anchorDivPos = pos
+		default:
+			w.carried[pos] = m.bi
 		}
 	}
-	return w, true, nil
+	return true
+}
+
+// findInteriorOverridePayload returns the position of a marked payload.
+func findInteriorOverridePayload(entries []interiorEntry, payload []byte) (int, bool) {
+	for pos := range entries {
+		if samePayload(entries[pos].payload, payload) {
+			return pos, true
+		}
+	}
+	return 0, false
 }
 
 // samePayload compares two full index-key payloads byte-for-byte.

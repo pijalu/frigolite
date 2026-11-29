@@ -1,4 +1,3 @@
-gocognit	40	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_index_balance_cascade.go
 gocognit	37	exec	(*Engine).WalCheckpoint	./internal/exec/pragma_state.go
 gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
 gocognit	40	execconstraint	(*ConstraintEnforcer).authFKActions	./internal/execconstraint/auth_events.go
@@ -16,7 +15,6 @@ gocognit	36	pager	attachWalAtOpen	./internal/pager/pageropen.go
 gocognit	35	pager	(*walWriter).checkpoint	./internal/pager/wal.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	frigolite	Open	./frigolite.go
-gocyclo	23	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_index_balance_cascade.go
 gocyclo	22	btree	(*BTree).balanceIndexInteriorSplit	./internal/btree/btree_index_balance_interior.go
 gocyclo	20	btree	(*BTree).balanceIndexLeafSplit	./internal/btree/btree_index_balance_leaf.go
 gocyclo	17	btree	(*BTree).commitIndexBalanceParent	./internal/btree/btree_index_balance_window.go
