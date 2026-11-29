@@ -3443,3 +3443,13 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   runtime.kevent/madvise (ITIMER_PROF landing on parked threads) — do not
   read them as wall cost; A/B wall times are the evidence (GOGC=off
   measured SLOWER).
+
+- Count-star cursor walk: FALSIFIED RECIPE (2026-11-30). The scan page-batch
+  walker's "measured-cheap per-page cost" is cheap only relative to
+  per-cell decode over 300M rows; for the count's ~120-page window its
+  cursor state machine + navigation IS the whole work (16× slower than a
+  bare ReadPage+parse per page). A lever cheap in one window shape does
+  not transfer to another — re-profile in the TARGET window before
+  implementing a transferred recipe. The count's residual (~7×) is the
+  pager page-access floor (map+mutex); a version-counter/direct-ref
+  pager change is its own parked unit.

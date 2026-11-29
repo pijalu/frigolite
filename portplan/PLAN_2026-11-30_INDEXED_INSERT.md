@@ -188,6 +188,28 @@ sites vs ~227 potential Data mutations), so a missed bump would serve a
 stale parse — the exact corruption the fingerprint's completeness
 prevents. btree + pager tests green; full coverage gate NEW=0 at 67.9%.
 
+## Count-star cursor walk: ATTEMPTED AND REVERTED (2026-11-30)
+
+The recorded recipe — "a cursor-walk count through ScanTableLeaves (the
+scan's measured-cheap page walker) replaces countPageEntries" — was
+implemented (hybrid: batch walk when it provably reaches the tree's end,
+else the recursion's error contract) and measured: **121M rows/s vs the
+recursion's 1.90B = 15.7× SLOWER**. REVERTED.
+
+The premise was wrong: the scan agent's "cursor navigation ~2.4% of the
+scan window" measured the walker's cost RELATIVE to 300M rows of per-cell
+decode; for the count's ~120-page window the walker's per-page cost (the
+cursor state machine, saveAllCursors, LeafBatch construction,
+navigateToNextChild) IS the whole work — ~16× a bare ReadPage+parse. The
+count's residual (~7× vs sqlite) is the per-page ReadPage+parse floor:
+further headroom needs a cheaper page-access path in the pager itself
+(map+mutex → direct page refs), a deeper structural change queued behind
+its own measure-first plan.
+
+Lessons: a lever measured as cheap in one workload's context does not
+transfer to another window shape — re-profile in the TARGET window before
+implementing a transferred recipe.
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:
