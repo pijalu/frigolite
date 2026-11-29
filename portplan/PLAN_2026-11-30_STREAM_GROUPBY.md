@@ -116,8 +116,12 @@ against a row whose stored-column values are the same phase-1 decode.
   case, passes 3/3 isolated at HEAD, absent from the re-run).
 - execquery package tests, go vet, staticcheck, SOLID green.
 
-## Slice 2 (queued, own plan)
+## Slice 2 (re-measured 2026-11-30: modest ceiling, queued)
 
-Typed (record-bytes) stepping for the grouped feed: `stepDirect`-style
-per-row key + argument feeding without the phase-1 decode. Bigger; only if
-slice 1's A/B leaves the decode itself dominant.
+Post-slice-1 profile (`ONLYPHASE=group-by CPUPROFILE=...`, 800 passes):
+the engine window is thin — decodeRowDirect 13.4% cum, serializedKey 7.0%,
+map lookups ~5%, stepGroup 1.5%; kevent/madvise still dominate the sampled
+window (background GC presence). Record-bytes stepping would attack ~20%
+of the window → ceiling ~1.25x on the 171-vs-240 residual. Queued behind
+single-site levers (insert's InsertCell ~50% of engine); re-rank after
+those land.
