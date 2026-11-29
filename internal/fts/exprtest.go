@@ -351,13 +351,26 @@ func fts3ExprParseFinish(ctx *fts3ParseCtx, s *fts3ParseState) (*fts3ExprNode, e
 	return s.root, nil
 }
 
+// fts3KeywordSpec is one FTS3 operator keyword recognized by getNextNode.
+type fts3KeywordSpec struct {
+	text      string
+	parenOnly bool
+	eType     int
+}
+
+// fts3Keywords is C's keyword order, which decides prefix matches.
+var fts3Keywords = []fts3KeywordSpec{
+	{"OR", false, fts3QueryOr},
+	{"AND", true, fts3QueryAnd},
+	{"NOT", true, fts3QueryNot},
+	{"NEAR", false, fts3QueryNear},
+}
+
 // fts3GetNextNode reads the next node of the expression (getNextNode). The
 // position is an absolute offset into the expression.
 func fts3GetNextNode(ctx *fts3ParseCtx, base int) (*fts3ExprNode, int, bool, error) {
 	ctx.isNot = false
 	expr := ctx.expr
-
-	// Skip the whitespace before a keyword, a bracket or a quote.
 	skip := base
 	for skip < len(expr) && fts3isspace(expr[skip]) {
 		skip++
@@ -366,19 +379,28 @@ func fts3GetNextNode(ctx *fts3ParseCtx, base int) (*fts3ExprNode, int, bool, err
 		return nil, 0, false, nil
 	}
 	z := expr[skip:]
-
-	// A keyword?
-	keywords := []struct {
-		text      string
-		parenOnly bool
-		eType     int
-	}{
-		{"OR", false, fts3QueryOr},
-		{"AND", true, fts3QueryAnd},
-		{"NOT", true, fts3QueryNot},
-		{"NEAR", false, fts3QueryNear},
+	if node, consumed, ok := fts3GetNextKeyword(ctx, z, skip, base); ok {
+		return node, consumed, false, nil
 	}
-	for _, kw := range keywords {
+	if z[0] == '"' {
+		node, consumed, err := fts3GetNextQuoted(ctx, z, skip, base)
+		return node, consumed, false, err
+	}
+	if ctx.enableParen && z[0] == '(' {
+		node, consumed, err := fts3GetNextParen(ctx, skip, base)
+		return node, consumed, false, err
+	}
+	if ctx.enableParen && z[0] == ')' {
+		ctx.nest--
+		return nil, skip + 1 - base, true, nil
+	}
+	node, consumed, err := fts3GetNextRegularToken(ctx, z, skip, base)
+	return node, consumed, false, err
+}
+
+// fts3GetNextKeyword matches an operator keyword at the current position.
+func fts3GetNextKeyword(ctx *fts3ParseCtx, z string, skip, base int) (*fts3ExprNode, int, bool) {
+	for _, kw := range fts3Keywords {
 		if kw.parenOnly && !ctx.enableParen {
 			continue
 		}
@@ -387,59 +409,69 @@ func fts3GetNextNode(ctx *fts3ParseCtx, base int) (*fts3ExprNode, int, bool, err
 		}
 		nKey := len(kw.text)
 		nNear := 10 // SQLITE_FTS3_DEFAULT_NEAR_PARAM
-		if kw.eType == fts3QueryNear && len(z) > nKey+1 && z[nKey] == '/' && z[nKey+1] >= '0' && z[nKey+1] <= '9' {
-			digits := nKey + 1
-			for digits < len(z) && z[digits] >= '0' && z[digits] <= '9' {
-				digits++
-			}
-			if v, err := strconv.Atoi(z[nKey+1 : digits]); err == nil {
-				nNear = v
-				nKey = digits
-			}
+		if kw.eType == fts3QueryNear {
+			nNear, nKey = fts3NearParam(z, nKey)
 		}
-		// The keyword must be followed by whitespace, a quote, a bracket
-		// or the end of the input.
-		if nKey < len(z) {
-			cNext := z[nKey]
-			if !(fts3isspace(cNext) || cNext == '"' || cNext == '(' || cNext == ')') {
-				continue
-			}
+		if !fts3KeywordBoundaryOK(z, nKey) {
+			continue
 		}
-		return &fts3ExprNode{eType: kw.eType, nNear: nNear}, skip + nKey - base, false, nil
+		return &fts3ExprNode{eType: kw.eType, nNear: nNear}, skip + nKey - base, true
 	}
+	return nil, 0, false
+}
 
-	// A quoted phrase.
-	if z[0] == '"' {
-		end := strings.IndexByte(z[1:], '"')
-		if end < 0 {
-			return nil, 0, false, &fts3ExprError{msg: "Error parsing expression"}
+// fts3NearParam parses NEAR's optional /N parameter.
+func fts3NearParam(z string, nKey int) (int, int) {
+	const defaultNear = 10
+	if len(z) > nKey+1 && z[nKey] == '/' && z[nKey+1] >= '0' && z[nKey+1] <= '9' {
+		digits := nKey + 1
+		for digits < len(z) && z[digits] >= '0' && z[digits] <= '9' {
+			digits++
 		}
-		node, err := fts3GetNextString(ctx, skip+1, skip+1+end)
-		if err != nil {
-			return nil, 0, false, err
-		}
-		return node, skip + end + 2 - base, false, nil
-	}
-
-	if ctx.enableParen {
-		if z[0] == '(' {
-			ctx.nest++
-			if ctx.nest > 1000 {
-				return nil, 0, false, &fts3ExprError{msg: "Error parsing expression"}
-			}
-			node, consumed, err := fts3ExprParse(ctx, skip+1)
-			if err != nil {
-				return nil, 0, false, err
-			}
-			return node, skip + 1 + consumed - base, false, nil
-		}
-		if z[0] == ')' {
-			ctx.nest--
-			return nil, skip + 1 - base, true, nil
+		if v, err := strconv.Atoi(z[nKey+1 : digits]); err == nil {
+			return v, digits
 		}
 	}
+	return defaultNear, nKey
+}
 
-	// A regular token, possibly with an explicit column specifier.
+// fts3KeywordBoundaryOK checks the delimiter after a matched keyword.
+func fts3KeywordBoundaryOK(z string, nKey int) bool {
+	if nKey >= len(z) {
+		return true
+	}
+	cNext := z[nKey]
+	return fts3isspace(cNext) || cNext == '"' || cNext == '(' || cNext == ')'
+}
+
+// fts3GetNextQuoted reads a double-quoted phrase node.
+func fts3GetNextQuoted(ctx *fts3ParseCtx, z string, skip, base int) (*fts3ExprNode, int, error) {
+	end := strings.IndexByte(z[1:], '"')
+	if end < 0 {
+		return nil, 0, fts3ExprParseError()
+	}
+	node, err := fts3GetNextString(ctx, skip+1, skip+1+end)
+	if err != nil {
+		return nil, 0, err
+	}
+	return node, skip + end + 2 - base, nil
+}
+
+// fts3GetNextParen parses a parenthesized subexpression.
+func fts3GetNextParen(ctx *fts3ParseCtx, skip, base int) (*fts3ExprNode, int, error) {
+	ctx.nest++
+	if ctx.nest > 1000 {
+		return nil, 0, fts3ExprParseError()
+	}
+	node, consumed, err := fts3ExprParse(ctx, skip+1)
+	if err != nil {
+		return nil, 0, err
+	}
+	return node, skip + 1 + consumed - base, nil
+}
+
+// fts3GetNextRegularToken reads a bare token with an optional column prefix.
+func fts3GetNextRegularToken(ctx *fts3ParseCtx, z string, skip, base int) (*fts3ExprNode, int, error) {
 	iCol := ctx.defaultCol
 	pos := skip
 	for ii, col := range ctx.columns {
@@ -451,9 +483,9 @@ func fts3GetNextNode(ctx *fts3ParseCtx, base int) (*fts3ExprNode, int, bool, err
 	}
 	node, consumed, err := fts3GetNextToken(ctx, iCol, pos)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, err
 	}
-	return node, consumed - base, false, nil
+	return node, consumed - base, nil
 }
 
 // fts3GetNextToken reads one token at the given position and builds the
