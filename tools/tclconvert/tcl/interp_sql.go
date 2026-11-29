@@ -1114,41 +1114,12 @@ func (i *Interp) cmdDoTest(rawWords []rawWord, localVars map[string]string) erro
 	if len(rawWords) < 3 {
 		return nil
 	}
-	nameWord := rawWords[1]
-	name, _ := i.evalWord(nameWord, localVars)
+	name, _ := i.evalWord(rawWords[1], localVars)
 	name = i.fixTestName(name, localVars)
-
-	// Find the body (braced) and expected (braced or a $var reference).
-	// A bracketed runtime query (`[db eval {...}]`, `[execsql {...}]`) is a
-	// runtime result comparison: capture the second query instead of
-	// substituting it offline.
-	bodyWord := rawWords[2]
-	expected := ""
-	expectedExpr := ""
-	auxSQL := ""
-	compare := false
-	if len(rawWords) >= 4 {
-		if aux, ok := i.runtimeCompareSQL(rawWords[3], localVars); ok {
-			auxSQL, compare = aux, true
-		} else if rawWords[3].Braced {
-			expected = rawWords[3].Text
-		} else {
-			// Unbraced expectation (e.g. `$res` set from a loop list):
-			// substitute so the captured statement carries the real value.
-			expected, _ = i.evalWord(rawWords[3], localVars)
-			// An expectation whose value is only known at run time (a
-			// variable holding a query's rows) is compared at run time:
-			// the harness evaluates the variable against the result.
-			if name, ok := runtimeVarRef(rawWords[3].Text); ok && i.dynamicVars[name] {
-				expectedExpr = "$" + name
-				expected = ""
-			} else {
-				expected = stripRuntimeValues(expected)
-			}
-		}
-	}
+	expected, expectedExpr, auxSQL, compare := i.doTestExpectation(rawWords, localVars)
 
 	i.curTest = name
+	bodyWord := rawWords[2]
 	if hasInterleavedRowCallback(bodyWord.Text) {
 		i.stmts = append(i.stmts, Stmt{
 			Type:         "row_callback",
@@ -1165,246 +1136,299 @@ func (i *Interp) cmdDoTest(rawWords []rawWord, localVars map[string]string) erro
 	// ::sqlite_search_count reset only describe THIS body's flagged query.
 	i.statusFlagged = nil
 	i.searchCountReset = false
-	// The while-shape collection marker (stmtCollectWhileShape) is scoped to
-	// one test: a later test's `lappend res X Y` must not hit the marker.
 	i.lastCollectVar = ""
-
-	// Execute the body — this captures SQL statements. The unlock_notify
-	// targets pre-register FIRST: a `set unlocked 0` reset can precede the
-	// registration in the same body (notify1-6.2.1).
 	i.preRegisterNotifyTargets(bodyWord.Text)
 	body := bodyWord.Text
 	if !bodyWord.Braced {
 		body, _ = i.evalWord(bodyWord, localVars)
 	}
 	i.execScript(body, localVars)
-
-	// where8.test's execsql_status / execsql_status2 shapes: the body value's
-	// counter markers decide how the harness renders the flagged statement's
-	// status suffix — bare `N M` (no "scan"/"sort" labels) — and whether it
-	// also appends SQLITE_TEST's search counter (execsql_status2 resets it
-	// before the probe: `set ::sqlite_search_count 0`).
 	i.applyStatusStyle(i.vars[""])
 
-	// C-API lifecycle tests compare result codes plus DB changes. Keep the exact
-	// Tcl result expression as a runtime assertion after the ordered operations.
-	if strings.Contains(bodyWord.Text, "sqlite3_step") || strings.Contains(bodyWord.Text, "sqlite3_reset") {
-		// The body's value may be a runtime query marker (the final command is
-		// an execsql SELECT whose rows exist only at run time — func-16.1): the
-		// marker must never reach a fixture. Promote that statement to a
-		// compared "query" carrying the expectation — the same carrier the
-		// standard do_test path uses for runtime values.
-		if last := i.runtimeValueStatement(i.vars[""]); last != nil {
-			last.Type = "query"
-			last.Expected = expected
-			last.ExpectedExpr = expectedExpr
-			i.curTest = ""
-			return nil
-		}
-		i.finishStepResetResult(i.vars[""], expected, name)
-		return nil
-	}
-	// vfs_set_readmark's do_test form (walvfs-5.2's four mark stores): the
-	// body's last command is the probe whose value exists only at run time —
-	// the expectation belongs to the marked step.
-	if last := i.runtimeValueStatement(i.vars[""]); last != nil && last.Type == "set_readmark" {
-		last.Expected = expected
-		last.ExpectedExpr = expectedExpr
+	if i.doTestStepResetTail(bodyWord, expected, expectedExpr, name) ||
+		i.doTestReadmarkTail(expected, expectedExpr) ||
+		i.doTestCheckpointTail(bodyWord, expected, expectedExpr) {
 		i.curTest = ""
 		return nil
 	}
-	// `checkpoint db <mode> ?SCHEMA?` as the body's last command
-	// (e_walckpt-2.2.b's {0 -1 -1}): the checkpoint triple exists only at
-	// run time — the expectation belongs to the emitted step. Only a DIRECT
-	// trailing checkpoint call qualifies: a trailing helper proc
-	// (compare_db_hashes) also leaves the checkpoint's placeholder in the
-	// anonymous variable, and its value belongs to that proc (the
-	// db-hash surface), not to the checkpoint step.
-	if last := i.runtimeValueStatement(i.vars[""]); last != nil &&
-		(last.Type == "wal_checkpoint_v2" || last.Type == "wal_checkpoint_rc") {
-		// Only a DIRECT trailing checkpoint call qualifies: a trailing
-		// helper proc (compare_db_hashes) also leaves the checkpoint's
-		// placeholder in the anonymous variable, and its value belongs to
-		// that proc (the db-hash surface), not to the checkpoint step.
-		lastCmds := parseCommands(bodyWord.Text)
-		direct := len(lastCmds) > 0
-		if direct {
-			if cmdName := lastCmds[len(lastCmds)-1][0].Text; cmdName != "checkpoint" && cmdName != "sqlite3_wal_checkpoint" {
-				direct = false
-			}
-		}
-		if direct {
-			last.Expected = expected
-			last.ExpectedExpr = expectedExpr
-			i.curTest = ""
-			return nil
-		}
-	}
-	// Global Tcl variable reads are runtime assertions; capture them explicitly
-	// so SQL callbacks can populate the value during earlier steps.
-	//
-	// SQLite's testfixture compares the *value of the body* (the result of its
-	// last command) with the do_test expectation — not the result of the last
-	// statement the body happened to capture. When the body's value is a
-	// variable, the expectation belongs to that variable (rtree2: the body's
-	// value is `set rc`, i.e. the boolean of `$t1 eq $t2`).
-	bodyValueCaptured := false
+
 	bodyCommands := parseCommands(bodyWord.Text)
-	if len(bodyCommands) > 0 && len(bodyCommands[len(bodyCommands)-1]) == 2 && bodyCommands[len(bodyCommands)-1][0].Text == "set" {
-		rawText := strings.TrimSpace(bodyCommands[len(bodyCommands)-1][1].Text)
-		varName := strings.TrimPrefix(rawText, "::")
-		// `set ::name` was always captured; bare names only when the harness
-		// owns the value (a query_assign target or a global written by a
-		// registered callback such as e_expr's `set likeargs`).
-		if varName != "" && !strings.ContainsAny(varName, " \t\r\n") &&
-			(strings.HasPrefix(rawText, "::") || i.isRuntimeCapturedVar(varName)) {
-			i.stmts = append(i.stmts, Stmt{Type: "runtime_var", Variable: varName, Expected: expected, TestName: name})
-			bodyValueCaptured = true
-			// The variable's value is compared at run time, so it must
-			// hold *every* row (Tcl's execsql/db eval yield a list of
-			// rows), not just the first one: rtree2 compares the whole
-			// rtree table with the whole shadow table.
-			for idx := range i.stmts {
-				if i.stmts[idx].TestName == name && i.stmts[idx].Type == "query_assign" && i.stmts[idx].ResultAll {
-					i.stmts[idx].ResultRows = true
-				}
-			}
-		}
-	}
+	bodyValueCaptured := i.doTestCaptureBodyValue(rawWords, bodyCommands, expected, name, localVars)
 
-	// The body's final command may be an `expr` over values that only exist at
-	// runtime (date.test:545-548: `set date [db one {...}]` followed by
-	// `expr {$date eq ...}`). The offline interpreter cannot compute it, so
-	// capture the assertion for the harness instead of leaving the expectation
-	// stuck on the query_assign step. Variables whose values are already known
-	// are baked in as literals; runtime-assigned ones stay as $name references.
-	if len(bodyCommands) > 0 && expected != "" {
-		// The body's value may be a Tcl `list` over runtime values
-		// (conflict.test: `list $r0 $r1 $r2 $r3`): the list is built at run
-		// time from the captured values.
-		if lastCmd := bodyCommands[len(bodyCommands)-1]; len(lastCmd) >= 2 && lastCmd[0].Text == "list" {
-			if values, ok := i.runtimeListValues(lastCmd[1:], localVars); ok {
-				i.stmts = append(i.stmts, Stmt{Type: "runtime_list", ListValues: values, Expected: expected, TestName: name})
-				bodyValueCaptured = true
-			}
-		}
-		// A `lappend` over a runtime value is the same shape as `list`
-		// (select1.test 6.x: `set v [catch {execsql2 ...} msg];
-		// lappend v $msg` — the body's value is the catch code followed by
-		// the named-result rows): the expectation describes the joined list.
-		if lastCmd := bodyCommands[len(bodyCommands)-1]; len(lastCmd) >= 2 && lastCmd[0].Text == "lappend" {
-			if expr := i.runtimeRegexpListExpr(bodyCommands); expr != "" {
-				// misc3-6.11-utf8: the captured EXPLAIN text is an input to
-				// several regexp probes; the body's value is the collected
-				// booleans, evaluated at run time.
-				i.stmts = append(i.stmts, Stmt{Type: "runtime_expr", SQL: expr, Expected: expected, TestName: name})
-				bodyValueCaptured = true
-			} else if values, ok := i.lappendBodyValues(lastCmd[1:], localVars); ok {
-				i.stmts = append(i.stmts, Stmt{Type: "runtime_list", ListValues: values, Expected: expected, TestName: name})
-				bodyValueCaptured = true
-			}
-		}
-		// A trailing `catch { ... }` is the body value itself: the catch's
-		// rc is a runtime fact of the statement it captured (fts3expr3-4.1.2:
-		// `catch {test_fts3expr2 $q}` with the expectation {0} — the rc, not
-		// the query's rows). Compare the stamped rc variable at run time.
-		if lastCmd := bodyCommands[len(bodyCommands)-1]; len(lastCmd) >= 1 && lastCmd[0].Text == "catch" && i.vars[""] == catchResultPlaceholder {
-			rcVar := "__catchrc"
-			if len(lastCmd) >= 3 {
-				// The named form `catch { ... } msg`: the rc variable was
-				// stamped as $__catchrc_<msg>.
-				rcVar = "__catchrc_" + strings.TrimPrefix(lastCmd[2].Text, "::")
-			}
-			i.stmts = append(i.stmts, Stmt{Type: "runtime_list", ListValues: []string{"$" + rcVar}, Expected: expected, TestName: name})
-			bodyValueCaptured = true
-		}
-		if lastCmd := bodyCommands[len(bodyCommands)-1]; len(lastCmd) >= 2 && lastCmd[0].Text == "expr" {
-			if exprText := strings.TrimSpace(rawCommandWordsText(lastCmd[1:])); i.exprReadsRuntimeVar(exprText) {
-				// The expectation may itself be a runtime expression: the
-				// do_test's expected argument is a command substitution over
-				// runtime values (`[expr {$nFree - $nFree2}]`,
-				// incrvacuum_ioerr), so it must be evaluated at run time and
-				// compared with the body's value - not baked at conversion
-				// time (where the runtime variables are empty).
-				expectedExpr := ""
-				if len(rawWords) >= 4 && !rawWords[3].Braced {
-					if inner, ok := bracketedExprText(rawWords[3].Text); ok && i.exprReadsRuntimeVar(inner) {
-						expectedExpr = i.bakeKnownExprVars(inner, localVars)
-					}
-				}
-				runtimeStep := Stmt{Type: "runtime_expr", SQL: i.bakeKnownExprVars(exprText, localVars), Expected: expected, TestName: name}
-				if expectedExpr != "" {
-					runtimeStep.Expected = ""
-					runtimeStep.ExpectedExpr = expectedExpr
-				}
-				i.stmts = append(i.stmts, runtimeStep)
-				bodyValueCaptured = true
-			}
-		}
-		if lastCmd := bodyCommands[len(bodyCommands)-1]; len(lastCmd) == 4 && lastCmd[0].Text == "string" && strings.EqualFold(lastCmd[1].Text, "match") {
-			pattern, str := lastCmd[2].Text, lastCmd[3].Text
-			if i.exprReadsRuntimeVar(str) {
-				// `set txt [db eval {EXPLAIN ...}]; string match *x* $txt`:
-				// the body's value is the glob match over the runtime-captured
-				// rows, not the rows themselves (trigger7-2.x).
-				i.stmts = append(i.stmts, Stmt{
-					Type:     "runtime_expr",
-					SQL:      "string match " + pattern + " " + str,
-					Expected: expected,
-					TestName: name,
-				})
-				bodyValueCaptured = true
-			}
-		}
+	i.doTestResultTransform(bodyWord.Text, name)
+	if i.doTestRuntimeCompare(compare, auxSQL, name) {
+		i.curTest = ""
+		return nil
 	}
-
-	// Preserve Tcl list postprocessing that changes only captured SQL output.
-	if strings.HasPrefix(strings.TrimSpace(bodyWord.Text), "lreplace ") && len(i.stmts) > 0 {
-		parts := parseCommands(bodyWord.Text)
-		if len(parts) == 1 && len(parts[0]) == 5 && parts[0][0].Text == "lreplace" {
-			if start, err1 := strconv.Atoi(parts[0][2].Text); err1 == nil {
-				if end, err2 := strconv.Atoi(parts[0][3].Text); err2 == nil && start == end {
-					last := &i.stmts[len(i.stmts)-1]
-					if last.TestName == name && last.Type == "query" {
-						last.ResultTransform = fmt.Sprintf("lreplace:%d:%d:%s", start, end, parts[0][4].Text)
-					}
-				}
-			}
-		}
-	}
-
-	// Runtime result comparison: the body's final query result must equal the
-	// result of the runtime query in the expected argument.
-	if compare && len(i.stmts) > 0 {
-		last := &i.stmts[len(i.stmts)-1]
-		if last.TestName == name && last.Type == "query" {
-			last.Type = "compare_query"
-			last.AuxSQL = auxSQL
-			last.Expected = "ok"
-			i.curTest = ""
-			return nil
-		}
-	}
-
-	// If expected is non-empty, attach it to the last captured statement —
-	// unless the body's value was captured separately (a runtime variable or
-	// a runtime expression): then the expectation describes the body's value,
-	// and attaching it to the last statement would compare the statement's
-	// rows with a scalar (rtree2: 1000 rows against "1").
-	if (expected != "" || expectedExpr != "") && len(i.stmts) > 0 && !bodyValueCaptured {
-		last := &i.stmts[len(i.stmts)-1]
-		// A trailing checkpoint step never takes the catch-all: its triple
-		// belongs to a direct trailing call (the restricted branch above)
-		// or to a helper proc's runtime value (the db-hash surface).
-		if last.TestName == name && last.Expected == "" && last.ExpectedExpr == "" &&
-			last.Type != "wal_checkpoint_v2" && last.Type != "wal_checkpoint_rc" {
-			last.Expected = expected
-			last.ExpectedExpr = expectedExpr
-		}
-	}
-
+	i.doTestAttachExpected(expected, expectedExpr, name, bodyValueCaptured)
 	i.curTest = ""
 	return nil
+}
+
+// doTestExpectation resolves the do_test expectation argument. A bracketed
+// runtime query becomes an auxiliary comparison query; an unbraced runtime
+// variable becomes a runtime expression; a braced value is literal.
+func (i *Interp) doTestExpectation(rawWords []rawWord, localVars map[string]string) (expected, expectedExpr, auxSQL string, compare bool) {
+	if len(rawWords) < 4 {
+		return "", "", "", false
+	}
+	if aux, ok := i.runtimeCompareSQL(rawWords[3], localVars); ok {
+		return "", "", aux, true
+	}
+	if rawWords[3].Braced {
+		return rawWords[3].Text, "", "", false
+	}
+	value, _ := i.evalWord(rawWords[3], localVars)
+	if name, ok := runtimeVarRef(rawWords[3].Text); ok && i.dynamicVars[name] {
+		return "", "$" + name, "", false
+	}
+	return stripRuntimeValues(value), "", "", false
+}
+
+// doTestStepResetTail promotes the final statement of a C-API lifecycle body
+// to a runtime assertion (or captures the body's value as one).
+func (i *Interp) doTestStepResetTail(bodyWord rawWord, expected, expectedExpr, name string) bool {
+	if !strings.Contains(bodyWord.Text, "sqlite3_step") && !strings.Contains(bodyWord.Text, "sqlite3_reset") {
+		return false
+	}
+	if last := i.runtimeValueStatement(i.vars[""]); last != nil {
+		last.Type = "query"
+		last.Expected = expected
+		last.ExpectedExpr = expectedExpr
+		return true
+	}
+	i.finishStepResetResult(i.vars[""], expected, name)
+	return true
+}
+
+// doTestReadmarkTail attaches the expectation to a trailing set_readmark step.
+func (i *Interp) doTestReadmarkTail(expected, expectedExpr string) bool {
+	last := i.runtimeValueStatement(i.vars[""])
+	if last == nil || last.Type != "set_readmark" {
+		return false
+	}
+	last.Expected = expected
+	last.ExpectedExpr = expectedExpr
+	return true
+}
+
+// doTestCheckpointTail attaches the expectation to a DIRECT trailing
+// checkpoint call. A trailing helper proc leaves the placeholder in the
+// anonymous variable, but its value belongs to the proc, not the checkpoint.
+func (i *Interp) doTestCheckpointTail(bodyWord rawWord, expected, expectedExpr string) bool {
+	last := i.runtimeValueStatement(i.vars[""])
+	if last == nil || (last.Type != "wal_checkpoint_v2" && last.Type != "wal_checkpoint_rc") {
+		return false
+	}
+	lastCmds := parseCommands(bodyWord.Text)
+	direct := len(lastCmds) > 0
+	if direct {
+		if cmdName := lastCmds[len(lastCmds)-1][0].Text; cmdName != "checkpoint" && cmdName != "sqlite3_wal_checkpoint" {
+			direct = false
+		}
+	}
+	if !direct {
+		return false
+	}
+	last.Expected = expected
+	last.ExpectedExpr = expectedExpr
+	return true
+}
+
+// doTestCaptureBodyValue captures a body whose VALUE (not its last captured
+// statement) carries the expectation. Every shape is probed: capturing one
+// does not suppress the others, preserving the original statement order.
+func (i *Interp) doTestCaptureBodyValue(rawWords []rawWord, bodyCommands [][]rawWord, expected, name string, localVars map[string]string) bool {
+	captured := i.doTestCaptureSetValue(bodyCommands, expected, name)
+	if len(bodyCommands) == 0 || expected == "" {
+		return captured
+	}
+	if i.doTestCaptureListValue(bodyCommands, expected, name, localVars) {
+		captured = true
+	}
+	if i.doTestCaptureLappendValue(bodyCommands, expected, name, localVars) {
+		captured = true
+	}
+	if i.doTestCaptureCatchValue(bodyCommands, expected, name) {
+		captured = true
+	}
+	if i.doTestCaptureExprValue(rawWords, bodyCommands, expected, name, localVars) {
+		captured = true
+	}
+	if i.doTestCaptureStringMatchValue(bodyCommands, expected, name) {
+		captured = true
+	}
+	return captured
+}
+
+// doTestCaptureSetValue captures a trailing `set ::name` as a runtime_var
+// assertion and widens same-named query_assign steps to all rows.
+func (i *Interp) doTestCaptureSetValue(bodyCommands [][]rawWord, expected, name string) bool {
+	if len(bodyCommands) == 0 || len(bodyCommands[len(bodyCommands)-1]) != 2 || bodyCommands[len(bodyCommands)-1][0].Text != "set" {
+		return false
+	}
+	rawText := strings.TrimSpace(bodyCommands[len(bodyCommands)-1][1].Text)
+	varName := strings.TrimPrefix(rawText, "::")
+	if varName == "" || strings.ContainsAny(varName, " \t\r\n") ||
+		(!strings.HasPrefix(rawText, "::") && !i.isRuntimeCapturedVar(varName)) {
+		return false
+	}
+	i.stmts = append(i.stmts, Stmt{Type: "runtime_var", Variable: varName, Expected: expected, TestName: name})
+	for idx := range i.stmts {
+		if i.stmts[idx].TestName == name && i.stmts[idx].Type == "query_assign" && i.stmts[idx].ResultAll {
+			i.stmts[idx].ResultRows = true
+		}
+	}
+	return true
+}
+
+// doTestCaptureListValue captures a trailing `list $r0 $r1 ...` body value.
+func (i *Interp) doTestCaptureListValue(bodyCommands [][]rawWord, expected, name string, localVars map[string]string) bool {
+	lastCmd := bodyCommands[len(bodyCommands)-1]
+	if len(lastCmd) < 2 || lastCmd[0].Text != "list" {
+		return false
+	}
+	values, ok := i.runtimeListValues(lastCmd[1:], localVars)
+	if !ok {
+		return false
+	}
+	i.stmts = append(i.stmts, Stmt{Type: "runtime_list", ListValues: values, Expected: expected, TestName: name})
+	return true
+}
+
+// doTestCaptureLappendValue captures a trailing `lappend` over runtime values,
+// preferring a regexp-list expression when one is present.
+func (i *Interp) doTestCaptureLappendValue(bodyCommands [][]rawWord, expected, name string, localVars map[string]string) bool {
+	lastCmd := bodyCommands[len(bodyCommands)-1]
+	if len(lastCmd) < 2 || lastCmd[0].Text != "lappend" {
+		return false
+	}
+	if expr := i.runtimeRegexpListExpr(bodyCommands); expr != "" {
+		i.stmts = append(i.stmts, Stmt{Type: "runtime_expr", SQL: expr, Expected: expected, TestName: name})
+		return true
+	}
+	values, ok := i.lappendBodyValues(lastCmd[1:], localVars)
+	if !ok {
+		return false
+	}
+	i.stmts = append(i.stmts, Stmt{Type: "runtime_list", ListValues: values, Expected: expected, TestName: name})
+	return true
+}
+
+// doTestCaptureCatchValue captures a trailing `catch { ... }` body value as
+// its stamped result-code variable.
+func (i *Interp) doTestCaptureCatchValue(bodyCommands [][]rawWord, expected, name string) bool {
+	lastCmd := bodyCommands[len(bodyCommands)-1]
+	if len(lastCmd) < 1 || lastCmd[0].Text != "catch" || i.vars[""] != catchResultPlaceholder {
+		return false
+	}
+	rcVar := "__catchrc"
+	if len(lastCmd) >= 3 {
+		rcVar = "__catchrc_" + strings.TrimPrefix(lastCmd[2].Text, "::")
+	}
+	i.stmts = append(i.stmts, Stmt{Type: "runtime_list", ListValues: []string{"$" + rcVar}, Expected: expected, TestName: name})
+	return true
+}
+
+// doTestCaptureExprValue captures a trailing expr over runtime values, baking
+// known variables and (when present) a runtime expected expression.
+func (i *Interp) doTestCaptureExprValue(rawWords []rawWord, bodyCommands [][]rawWord, expected, name string, localVars map[string]string) bool {
+	lastCmd := bodyCommands[len(bodyCommands)-1]
+	if len(lastCmd) < 2 || lastCmd[0].Text != "expr" {
+		return false
+	}
+	exprText := strings.TrimSpace(rawCommandWordsText(lastCmd[1:]))
+	if !i.exprReadsRuntimeVar(exprText) {
+		return false
+	}
+	expectedExpr := ""
+	if len(rawWords) >= 4 && !rawWords[3].Braced {
+		if inner, ok := bracketedExprText(rawWords[3].Text); ok && i.exprReadsRuntimeVar(inner) {
+			expectedExpr = i.bakeKnownExprVars(inner, localVars)
+		}
+	}
+	runtimeStep := Stmt{Type: "runtime_expr", SQL: i.bakeKnownExprVars(exprText, localVars), Expected: expected, TestName: name}
+	if expectedExpr != "" {
+		runtimeStep.Expected = ""
+		runtimeStep.ExpectedExpr = expectedExpr
+	}
+	i.stmts = append(i.stmts, runtimeStep)
+	return true
+}
+
+// doTestCaptureStringMatchValue captures `string match <pattern> $runtimeVar`.
+func (i *Interp) doTestCaptureStringMatchValue(bodyCommands [][]rawWord, expected, name string) bool {
+	lastCmd := bodyCommands[len(bodyCommands)-1]
+	if len(lastCmd) != 4 || lastCmd[0].Text != "string" || !strings.EqualFold(lastCmd[1].Text, "match") {
+		return false
+	}
+	pattern, str := lastCmd[2].Text, lastCmd[3].Text
+	if !i.exprReadsRuntimeVar(str) {
+		return false
+	}
+	i.stmts = append(i.stmts, Stmt{
+		Type:     "runtime_expr",
+		SQL:      "string match " + pattern + " " + str,
+		Expected: expected,
+		TestName: name,
+	})
+	return true
+}
+
+// doTestResultTransform preserves a single-row `lreplace N N X` postprocessing
+// step on the last captured query.
+func (i *Interp) doTestResultTransform(bodyText, name string) {
+	if !strings.HasPrefix(strings.TrimSpace(bodyText), "lreplace ") || len(i.stmts) == 0 {
+		return
+	}
+	parts := parseCommands(bodyText)
+	if len(parts) != 1 || len(parts[0]) != 5 || parts[0][0].Text != "lreplace" {
+		return
+	}
+	start, err1 := strconv.Atoi(parts[0][2].Text)
+	if err1 != nil {
+		return
+	}
+	end, err2 := strconv.Atoi(parts[0][3].Text)
+	if err2 != nil || start != end {
+		return
+	}
+	last := &i.stmts[len(i.stmts)-1]
+	if last.TestName == name && last.Type == "query" {
+		last.ResultTransform = fmt.Sprintf("lreplace:%d:%d:%s", start, end, parts[0][4].Text)
+	}
+}
+
+// doTestRuntimeCompare promotes the last query to a runtime comparison with
+// the auxiliary query when the expectation was a runtime query.
+func (i *Interp) doTestRuntimeCompare(compare bool, auxSQL, name string) bool {
+	if !compare || len(i.stmts) == 0 {
+		return false
+	}
+	last := &i.stmts[len(i.stmts)-1]
+	if last.TestName != name || last.Type != "query" {
+		return false
+	}
+	last.Type = "compare_query"
+	last.AuxSQL = auxSQL
+	last.Expected = "ok"
+	return true
+}
+
+// doTestAttachExpected attaches a literal expectation to the last statement,
+// unless the body's value was captured separately or the statement is a
+// checkpoint whose triple belongs elsewhere.
+func (i *Interp) doTestAttachExpected(expected, expectedExpr, name string, bodyValueCaptured bool) {
+	if (expected == "" && expectedExpr == "") || len(i.stmts) == 0 || bodyValueCaptured {
+		return
+	}
+	last := &i.stmts[len(i.stmts)-1]
+	if last.TestName != name || last.Expected != "" || last.ExpectedExpr != "" ||
+		last.Type == "wal_checkpoint_v2" || last.Type == "wal_checkpoint_rc" {
+		return
+	}
+	last.Expected = expected
+	last.ExpectedExpr = expectedExpr
 }
 
 // cmdDoEQP handles do_eqp_test name { SQL } { expected }
