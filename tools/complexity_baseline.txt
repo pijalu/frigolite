@@ -26,7 +26,6 @@ gocognit	51	fts	fts3ExprBalance	./internal/fts/exprtest.go
 gocognit	51	fts	fts3ExprParse	./internal/fts/exprtest.go
 gocognit	46	fts	fts3GetNextNode	./internal/fts/exprtest.go
 gocognit	53	fts5	(*Table).loadFromShadow	./internal/fts5/storage.go
-gocognit	66	fts5	decodeStructRec	./internal/fts5/structure.go
 gocognit	40	function	decodeSQLiteFloat	./internal/function/function_printf.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocognit	34	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
@@ -107,7 +106,6 @@ gocyclo	35	fts	fts3GetNextNode	./internal/fts/exprtest.go
 gocyclo	17	fts	fts3GetNextToken	./internal/fts/exprtest.go
 gocyclo	20	fts5	(*Table).applyLoadedConfigRow	./internal/fts5/storage.go
 gocyclo	23	fts5	(*Table).loadFromShadow	./internal/fts5/storage.go
-gocyclo	33	fts5	decodeStructRec	./internal/fts5/structure.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
 gocyclo	25	function	decodeSQLiteFloat	./internal/function/function_printf.go
 gocyclo	16	pager	(*Pager).CheckExternalFile	./internal/pager/external.go

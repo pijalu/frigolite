@@ -121,121 +121,166 @@ func (sr *StructRec) encode() []byte {
 func decodeStructRec(data []byte) (*StructRec, error) {
 	// Minimum record: legacy 4-byte cookie + three 1-byte varints.
 	if len(data) < 7 {
-		return nil, fmt.Errorf("database disk image is malformed")
+		return malformedStructRec()
 	}
 	sr := &StructRec{}
 	pos := 4 // cookie
-	if len(data) >= 8 && bytes.Equal(data[pos:pos+4], structureV2Marker) {
-		sr.V2 = true
-		pos += 4
-	}
-	nLevel, n := getVarint(data[pos:])
-	if n <= 0 {
-		return nil, fmt.Errorf("database disk image is malformed")
-	}
-	pos += n
-	nSegment, n := getVarint(data[pos:])
-	if n <= 0 {
-		return nil, fmt.Errorf("database disk image is malformed")
-	}
-	pos += n
-	wc, n := getVarint(data[pos:])
-	if n <= 0 {
-		return nil, fmt.Errorf("database disk image is malformed")
-	}
-	sr.NWriteCounter = int64(wc)
-	pos += n
-
-	if nLevel > 64 || nSegment > 65535 {
-		return nil, fmt.Errorf("database disk image is malformed")
+	nLevel, nSegment, ok := decodeStructHeader(data, sr, &pos)
+	if !ok {
+		return malformedStructRec()
 	}
 	remaining := nSegment
 	maxOrigin := uint64(0)
 	for lvl := 0; lvl < int(nLevel); lvl++ {
-		if pos >= len(data) {
-			return nil, fmt.Errorf("database disk image is malformed")
-		}
-		nMerge, n := getVarint(data[pos:])
-		if n <= 0 {
-			return nil, fmt.Errorf("database disk image is malformed")
-		}
-		pos += n
-		nSeg, n := getVarint(data[pos:])
-		if n <= 0 {
-			return nil, fmt.Errorf("database disk image is malformed")
-		}
-		pos += n
-		if nSeg > remaining {
-			return nil, fmt.Errorf("database disk image is malformed")
-		}
-		remaining -= nSeg
-		segs := make([]*Segment, 0, nSeg)
-		for i := 0; i < int(nSeg); i++ {
-			seg := &Segment{Tombs: map[int64]bool{}}
-			var v uint64
-			if v, n = getVarint(data[pos:]); n <= 0 {
-				return nil, fmt.Errorf("database disk image is malformed")
-			}
-			seg.Segid = int64(v)
-			pos += n
-			if v, n = getVarint(data[pos:]); n <= 0 {
-				return nil, fmt.Errorf("database disk image is malformed")
-			}
-			seg.PgnoFirst = int64(v)
-			pos += n
-			if v, n = getVarint(data[pos:]); n <= 0 {
-				return nil, fmt.Errorf("database disk image is malformed")
-			}
-			seg.PgnoLast = int64(v)
-			pos += n
-			if sr.V2 {
-				if seg.Origin1, n = getVarint(data[pos:]); n <= 0 {
-					return nil, fmt.Errorf("database disk image is malformed")
-				}
-				pos += n
-				if seg.Origin2, n = getVarint(data[pos:]); n <= 0 {
-					return nil, fmt.Errorf("database disk image is malformed")
-				}
-				pos += n
-				if v, n = getVarint(data[pos:]); n <= 0 {
-					return nil, fmt.Errorf("database disk image is malformed")
-				}
-				seg.NPgTombstone = int64(v)
-				pos += n
-				if v, n = getVarint(data[pos:]); n <= 0 {
-					return nil, fmt.Errorf("database disk image is malformed")
-				}
-				seg.NEntryTombstone = int64(v)
-				pos += n
-				if v, n = getVarint(data[pos:]); n <= 0 {
-					return nil, fmt.Errorf("database disk image is malformed")
-				}
-				seg.NEntry = int64(v)
-				pos += n
-				if seg.Origin2 > maxOrigin {
-					maxOrigin = seg.Origin2
-				}
-			}
-			if seg.PgnoLast < seg.PgnoFirst {
-				return nil, fmt.Errorf("database disk image is malformed")
-			}
-			segs = append(segs, seg)
-		}
-		if lvl > 0 && nMerge > 0 && nSeg == 0 {
-			return nil, fmt.Errorf("database disk image is malformed")
-		}
-		if lvl == int(nLevel)-1 && nMerge > 0 {
-			return nil, fmt.Errorf("database disk image is malformed")
+		segs, ok := decodeStructLevel(data, &pos, lvl, nLevel, &remaining, sr.V2, &maxOrigin)
+		if !ok {
+			return malformedStructRec()
 		}
 		sr.Levels = append(sr.Levels, segs)
 	}
 	if remaining != 0 {
-		return nil, fmt.Errorf("database disk image is malformed")
+		return malformedStructRec()
 	}
 	if sr.V2 {
 		sr.NOriginCntr = maxOrigin + 1
 	}
 	return sr, nil
+}
+
+// malformedStructRec returns C's malformed-structure error.
+func malformedStructRec() (*StructRec, error) {
+	return nil, fmt.Errorf("database disk image is malformed")
+}
+
+// structVarint reads one varint and advances the decode position.
+func structVarint(data []byte, pos *int) (uint64, bool) {
+	v, n := getVarint(data[*pos:])
+	if n <= 0 {
+		return 0, false
+	}
+	*pos += n
+	return v, true
+}
+
+// decodeStructHeader reads the V2 marker and the three header varints.
+func decodeStructHeader(data []byte, sr *StructRec, pos *int) (uint64, uint64, bool) {
+	if len(data) >= 8 && bytes.Equal(data[*pos:*pos+4], structureV2Marker) {
+		sr.V2 = true
+		*pos += 4
+	}
+	nLevel, ok := structVarint(data, pos)
+	if !ok {
+		return 0, 0, false
+	}
+	nSegment, ok := structVarint(data, pos)
+	if !ok {
+		return 0, 0, false
+	}
+	wc, ok := structVarint(data, pos)
+	if !ok {
+		return 0, 0, false
+	}
+	sr.NWriteCounter = int64(wc)
+	if nLevel > 64 || nSegment > 65535 {
+		return 0, 0, false
+	}
+	return nLevel, nSegment, true
+}
+
+// decodeStructLevel reads one level's merge counters and its segments.
+func decodeStructLevel(data []byte, pos *int, lvl int, nLevel uint64, remaining *uint64, v2 bool, maxOrigin *uint64) ([]*Segment, bool) {
+	if *pos >= len(data) {
+		return nil, false
+	}
+	nMerge, ok := structVarint(data, pos)
+	if !ok {
+		return nil, false
+	}
+	nSeg, ok := structVarint(data, pos)
+	if !ok {
+		return nil, false
+	}
+	if nSeg > *remaining {
+		return nil, false
+	}
+	*remaining -= nSeg
+	segs := make([]*Segment, 0, nSeg)
+	for i := uint64(0); i < nSeg; i++ {
+		seg, ok := decodeStructSegment(data, pos, v2, maxOrigin)
+		if !ok {
+			return nil, false
+		}
+		if seg.PgnoLast < seg.PgnoFirst {
+			return nil, false
+		}
+		segs = append(segs, seg)
+	}
+	if !structLevelShapeOK(lvl, nLevel, nMerge, nSeg) {
+		return nil, false
+	}
+	return segs, true
+}
+
+// structLevelShapeOK rejects the merge-count shapes C rejects.
+func structLevelShapeOK(lvl int, nLevel, nMerge, nSeg uint64) bool {
+	if lvl > 0 && nMerge > 0 && nSeg == 0 {
+		return false
+	}
+	if lvl == int(nLevel)-1 && nMerge > 0 {
+		return false
+	}
+	return true
+}
+
+// decodeStructSegment reads one segment's persisted varint fields.
+func decodeStructSegment(data []byte, pos *int, v2 bool, maxOrigin *uint64) (*Segment, bool) {
+	seg := &Segment{Tombs: map[int64]bool{}}
+	var v uint64
+	var ok bool
+	if v, ok = structVarint(data, pos); !ok {
+		return nil, false
+	}
+	seg.Segid = int64(v)
+	if v, ok = structVarint(data, pos); !ok {
+		return nil, false
+	}
+	seg.PgnoFirst = int64(v)
+	if v, ok = structVarint(data, pos); !ok {
+		return nil, false
+	}
+	seg.PgnoLast = int64(v)
+	if v2 && !decodeStructSegmentV2(data, pos, seg, maxOrigin) {
+		return nil, false
+	}
+	return seg, true
+}
+
+// decodeStructSegmentV2 reads the V2-only origin and tombstone fields.
+func decodeStructSegmentV2(data []byte, pos *int, seg *Segment, maxOrigin *uint64) bool {
+	var v uint64
+	var ok bool
+	if seg.Origin1, ok = structVarint(data, pos); !ok {
+		return false
+	}
+	if seg.Origin2, ok = structVarint(data, pos); !ok {
+		return false
+	}
+	if v, ok = structVarint(data, pos); !ok {
+		return false
+	}
+	seg.NPgTombstone = int64(v)
+	if v, ok = structVarint(data, pos); !ok {
+		return false
+	}
+	seg.NEntryTombstone = int64(v)
+	if v, ok = structVarint(data, pos); !ok {
+		return false
+	}
+	seg.NEntry = int64(v)
+	if seg.Origin2 > *maxOrigin {
+		*maxOrigin = seg.Origin2
+	}
+	return true
 }
 
 // structureWrite persists the structure record (fts5StructureWrite's
