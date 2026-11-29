@@ -260,9 +260,9 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    parse-memo fingerprint per visit (**1.23×** count-star, full gate
    NEW=0); plus the phase-isolated profiling mode in the committed
    perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers:
-   group-by is ALLOCATION-bound (86% GC coordination) and structurally
-   map-fed — parity needs a streaming-aggregate-over-record-bytes design
-   (its own measure-first unit, recipe in the handoff); indexed-select
+   stream-group slice 1 (expression key terms) LANDED 2.14x with oracle
+   parity (PLAN_2026-11-30_STREAM_GROUPBY.md); restart point = slice 2
+   (record-bytes stepping, recipe in the handoff); indexed-select
    re-scoped diffuse; insert InsertCell. Recorded in
    `portplan/PLAN_2026-11-29_INDEX_PERF.md`; handoff
    `portplan/HANDOFF_2026-11-29_INDEX_PERF.md`.

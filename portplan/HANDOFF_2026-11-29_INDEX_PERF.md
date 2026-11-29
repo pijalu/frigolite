@@ -83,22 +83,29 @@ The old "selectIndexSeekPlanFor 22%" premise is stale. A memo slice has
 poor ROI; a 3.2x -> parity push needs breadth (many small per-statement
 costs) — re-rank after the single-site levers.
 
-## Restart point: lever 5a — group-by is allocation-bound; needs a streaming design
+9. **Stream-group slice 1 LANDED (50bf0a68b)** — group-by expression key
+   terms. The streaming grouped feed ALREADY existed (compileGroupedAggFeed,
+   OP_AggStep/OP_AggFinal parity) but only for plain-column keys; the
+   perfbench shape (GROUP BY an expression) fell to the generic pass.
+   compileKeyTerms now compiles whitelisted expression terms evaluated per
+   row via the shared EvalExpr against the scan's StructRow (threaded
+   through feed.step). Oracle parity: 15 feed-path shapes byte-identical
+   to sqlite3 3.54; native pin TestNativeGroupByExpressionKeyStream;
+   phase-isolated group-by A/B **2.14x** (79 -> 170 ops/s, oracle 240);
+   full coverage gate NEW=0 at 67.9%. Plan + record:
+   portplan/PLAN_2026-11-30_STREAM_GROUPBY.md. The scale probe (b%7 over
+   50k rows) caught a missing keyExprs assignment pre-commit — it is a
+   required check for every key-term extension.
 
-Re-profiled (`ONLYPHASE=group-by CPUPROFILE=... go run . -reps 1
--scan-passes 800`): ~86% of the group-by window is GC/memory-manager
-coordination (madvise 29%, kevent 25%, pthread waits) — the phase drowns
-in allocation churn, not compute; the engine is ~10% of samples.
-STRUCTURAL finding: `evalAggregatesGroupBy` consumes `rows []Row` — row
-maps materialized UPSTREAM in the scan — so the typed aggregate lane
-(`compileTypedAggLane` refuses `feed.group != nil`) cannot be wired in by
-a guard flip; the group phase never sees record bytes. Closing the 3.2x
-gap (74 vs 240 ops/s) needs C's shape: stream the aggregate DURING the
-scan over record bytes (group keys + stepDirect per row, no per-row map
-materialization) — an architectural unit that needs its own measure-first
-plan (the S43 streaming-aggregate machinery and `partitionByGroupKey`/
-`evalGroupRow` contracts are the seams). Do NOT attempt it as a quick
-guard change.
+## Restart point: stream-group slice 2 — record-bytes stepping
+
+Slice 1 still decodes each row (phase-1 decode) before stepping. If the
+remaining gap (170 vs 240 ops/s) profiles as decode-dominated, the next
+slice feeds the group key + aggregate arguments straight from record bytes
+(stepDirect-style, the non-grouped typed lane's machinery, now that
+compileTypedAggLane's feed.group refusal is the only blocker left).
+Measure first: `ONLYPHASE=group-by CPUPROFILE=... go run . -reps 1
+-scan-passes 800` and attribute the phase's remaining engine window.
 
 ## Then
 
