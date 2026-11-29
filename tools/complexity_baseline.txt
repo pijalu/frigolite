@@ -1,5 +1,4 @@
 gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
-gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
@@ -15,7 +14,6 @@ gocyclo	18	exec	(*Engine).lockingModeSetOne	./internal/exec/pragma_state.go
 gocyclo	17	exec	(*Engine).materializePragmaStats	./internal/exec/pragma_table.go
 gocyclo	22	execddl	(*DDLExecutor).execAlterTableAlter	./internal/execddl/alter_modify.go
 gocyclo	21	execddl	renameColumnInIndexSQL	./internal/execddl/alter_quotefix.go
-gocyclo	21	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocyclo	16	execddl	renamedColumnInUpdateFromSubquery	./internal/execddl/alter_rename.go
 gocyclo	18	execddl	(*DDLExecutor).execCreateTrigger	./internal/execddl/ddl_trigger.go
 gocyclo	16	execddl	(*DDLExecutor).execCreateVirtualTable	./internal/execddl/ddl_vtab.go

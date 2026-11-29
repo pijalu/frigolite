@@ -324,48 +324,13 @@ func otherSchemaQualifiedRef(sql string, pos int) bool {
 }
 
 func createTableTypeQuoteOffsets(source string) map[int]bool {
-	tokenizer := sql.NewTokenizer(source)
-	var tokens []sql.Token
-	for {
-		tok := tokenizer.Next()
-		if tok.Type == sql.TokenEOF || tok.Type == sql.TokenError {
-			break
-		}
-		tokens = append(tokens, tok)
-	}
-	open := -1
-	for i, tok := range tokens {
-		if tok.Type == sql.TokenLParen {
-			open = i
-			break
-		}
-	}
+	tokens := renameSourceTokens(source)
+	open := renameDefinitionStart(tokens)
 	if open < 0 {
 		return nil
 	}
 	preserve := make(map[int]bool)
 	start, depth := open+1, 1
-	flush := func(segment []sql.Token) {
-		if len(segment) < 2 || tableConstraintKeyword(segment[0].Value) {
-			return
-		}
-		localDepth := 0
-		for _, tok := range segment[1:] {
-			if localDepth == 0 && tableConstraintKeyword(tok.Value) {
-				break
-			}
-			switch tok.Type {
-			case sql.TokenLParen:
-				localDepth++
-			case sql.TokenRParen:
-				localDepth--
-			default:
-				if tok.QuotedIdent {
-					preserve[tok.Pos] = true
-				}
-			}
-		}
-	}
 	for i := open + 1; i < len(tokens); i++ {
 		switch tokens[i].Type {
 		case sql.TokenLParen:
@@ -373,17 +338,43 @@ func createTableTypeQuoteOffsets(source string) map[int]bool {
 		case sql.TokenRParen:
 			depth--
 			if depth == 0 {
-				flush(tokens[start:i])
+				preserveQuotedTypeIdents(tokens[start:i], preserve)
 				return preserve
 			}
 		case sql.TokenComma:
 			if depth == 1 {
-				flush(tokens[start:i])
+				preserveQuotedTypeIdents(tokens[start:i], preserve)
 				start = i + 1
 			}
 		}
 	}
 	return preserve
+}
+
+// preserveQuotedTypeIdents records quoted identifiers in a column definition
+// before its constraint keywords. Tokens after a constraint start belong to
+// the constraint, and nested parentheses are walked without preserving their
+// inner quoted tokens.
+func preserveQuotedTypeIdents(segment []sql.Token, preserve map[int]bool) {
+	if len(segment) < 2 || tableConstraintKeyword(segment[0].Value) {
+		return
+	}
+	localDepth := 0
+	for _, tok := range segment[1:] {
+		if localDepth == 0 && tableConstraintKeyword(tok.Value) {
+			break
+		}
+		switch tok.Type {
+		case sql.TokenLParen:
+			localDepth++
+		case sql.TokenRParen:
+			localDepth--
+		default:
+			if tok.QuotedIdent {
+				preserve[tok.Pos] = true
+			}
+		}
+	}
 }
 
 func tableConstraintKeyword(value string) bool {
