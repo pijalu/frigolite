@@ -652,7 +652,7 @@ func validateTriggersAgainstRenamedColumns(e *DDLExecutor, tableName string) *Re
 	return nil
 }
 
-func renamedColumnInUpdateFromSubquery(e *DDLExecutor, entry *schema.Entry, update *sql.UpdateStmt, tableName, oldColName, newColName string) error {
+func collectUpdateSubqueryRefs(update *sql.UpdateStmt) []*sql.ColumnRef {
 	refs := make([]*sql.ColumnRef, 0)
 	collectNestedSelectRefs(update.From.Subquery, &refs)
 	for _, join := range update.FromJoins {
@@ -663,36 +663,50 @@ func renamedColumnInUpdateFromSubquery(e *DDLExecutor, entry *schema.Entry, upda
 			collectExprTriggerColRefs(join.On, &refs, false)
 		}
 	}
-	if len(refs) == 0 {
-		return nil
-	}
+	return refs
+}
+
+func updateSubqueryTables(update *sql.UpdateStmt) []sql.TableRef {
 	tables := []sql.TableRef{update.From}
 	for _, join := range update.FromJoins {
 		tables = append(tables, join.Table)
 	}
+	return tables
+}
+
+func countUpdateSubqueryColumnMatches(e *DDLExecutor, tables []sql.TableRef, tableName, newColName string) int {
+	matches := 0
+	for _, table := range tables {
+		name := baseTableName(table.Name)
+		if strings.EqualFold(name, tableName) {
+			matches++
+			continue
+		}
+		other, _, err := e.ctx.FindTable(name)
+		if err != nil || other == nil {
+			continue
+		}
+		for _, def := range e.ctx.ParseColumnDefs(other.Name, other.SQL) {
+			if strings.EqualFold(def.Name, newColName) {
+				matches++
+				break
+			}
+		}
+	}
+	return matches
+}
+
+func renamedColumnInUpdateFromSubquery(e *DDLExecutor, entry *schema.Entry, update *sql.UpdateStmt, tableName, oldColName, newColName string) error {
+	refs := collectUpdateSubqueryRefs(update)
+	if len(refs) == 0 {
+		return nil
+	}
+	tables := updateSubqueryTables(update)
 	for _, ref := range refs {
 		if ref.Table != "" || (!strings.EqualFold(ref.Name, oldColName) && !strings.EqualFold(ref.Name, newColName)) {
 			continue
 		}
-		matches := 0
-		for _, table := range tables {
-			name := baseTableName(table.Name)
-			if strings.EqualFold(name, tableName) {
-				matches++
-				continue
-			}
-			other, _, err := e.ctx.FindTable(name)
-			if err != nil || other == nil {
-				continue
-			}
-			for _, def := range e.ctx.ParseColumnDefs(other.Name, other.SQL) {
-				if strings.EqualFold(def.Name, newColName) {
-					matches++
-					break
-				}
-			}
-		}
-		if matches > 1 {
+		if countUpdateSubqueryColumnMatches(e, tables, tableName, newColName) > 1 {
 			return fmt.Errorf("error in trigger %s after rename: no such column: %s", entry.Name, oldColName)
 		}
 	}
