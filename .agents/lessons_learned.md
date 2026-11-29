@@ -3293,3 +3293,12 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
 - Multi-return helpers: name return variables by MEANING, not position
   (`res, exhausted` not `stop, result`) — swapping a `*Result` and `bool`
   produced compile errors that complexity checks alone would not catch.
+- When extracting lock setup with `defer` releases, return release closures
+  and install them in the original acquisition order in the caller. Go runs
+  defers LIFO, so CKPT-then-WRITER acquisition must defer in that order to
+  keep WRITER unlock before CKPT unlock; guard each closure with the same
+  still-held flag as the original inline defer.
+- `staticcheck ./...` currently fails at HEAD with
+  `internal/fts/exprtest.go:662 SA4006 value never used`. In ratchet units,
+  confirm HEAD reproduces that exact finding and do not treat it as a
+  refactor regression; still run it and record the parity check.

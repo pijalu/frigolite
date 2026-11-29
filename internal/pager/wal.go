@@ -862,63 +862,91 @@ const (
 // (R-44699-57140). The result is the PRAGMA wal_checkpoint triple
 // (busy, nLog, nCkpt) — walprotocol-2.1 expects {0 5 5} for PASSIVE.
 func (w *walWriter) checkpoint(mode WalCheckpointMode) (busy, nLog, nCkpt int, err error) {
-	// One busy-handler count session per checkpoint statement. PASSIVE
-	// checkpoints carry NO busy handler at all: the pager passes xBusy=0
-	// for eMode<=PASSIVE (pager.c sqlite3PagerCheckpoint) and the handler
-	// is never invoked in passive mode (wal.c EVIDENCE-OF R-62920-47450 —
-	// e_walckpt-1.passive.1.6's busy_handler_counter stays 0).
+	session := w.checkpointBusySession(mode)
+	releaseCkpt, ckptBusy, err := w.checkpointAcquireCkpt(mode)
+	if releaseCkpt != nil {
+		defer releaseCkpt()
+	}
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if ckptBusy {
+		return 1, -1, -1, nil
+	}
+	releaseWrite, mode2, err := w.checkpointAcquireWriter(mode, session)
+	if releaseWrite != nil {
+		defer releaseWrite()
+	}
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return w.checkpointRun(mode, mode2, session)
+}
+
+// checkpointBusySession creates the one busy-handler count session per
+// checkpoint statement. PASSIVE checkpoints carry NO busy handler: the pager
+// passes xBusy=0 for eMode<=PASSIVE and the handler is never invoked
+// (wal.c EVIDENCE-OF R-62920-47450).
+func (w *walWriter) checkpointBusySession(mode WalCheckpointMode) *walBusySession {
 	session := &walBusySession{handler: w.busyHandler}
 	if mode == WalCkptPassive {
 		session.handler = nil
 	}
-	// wal.c:4318 — NOOP skips the CKPT lock entirely (and with it the
-	// WRITER lock and the passes); only the header refresh and the report
-	// run.
-	mode2 := mode
-	if mode != WalCkptNoop {
-		if !w.ckptLock {
-			// wal.c:4319 — the CKPT lock is taken directly.
-			if berr := w.walLockExclusive(walLockCkpt, 1); berr != nil {
-				if errors.Is(berr, errWalBusy) {
-					return 1, -1, -1, nil
-				}
-				return 0, 0, 0, berr
-			}
-			w.ckptLock = true
-			defer func() {
-				if w.ckptLock {
-					w.walUnlockExclusive(walLockCkpt, 1)
-					w.ckptLock = false
-				}
-			}()
-		}
-		// wal.c:4334-4343 — the WRITER lock for non-PASSIVE modes, the busy
-		// handler invoked between contended attempts. SQLITE_BUSY demotes the
-		// whole run to PASSIVE with the handler disabled.
-		if mode != WalCkptPassive && !w.writeLock {
-			if berr := w.walBusyLockHandler(walLockWrite, 1, session); berr != nil {
-				if errors.Is(berr, errWalBusy) {
-					mode2 = WalCkptPassive
-					session.handler = nil
-				} else {
-					return 0, 0, 0, berr
-				}
-			} else {
-				w.writeLock = true
-				defer func() {
-					if w.writeLock {
-						w.walUnlockExclusive(walLockWrite, 1)
-						w.writeLock = false
-					}
-				}()
-			}
-		}
+	return session
+}
+
+// checkpointAcquireCkpt takes the CKPT lock for every mode except NOOP
+// (wal.c:4318). The returned release closure, when non-nil, mirrors the
+// original defer: it only unlocks while the flag is still set.
+func (w *walWriter) checkpointAcquireCkpt(mode WalCheckpointMode) (release func(), busy bool, err error) {
+	if mode == WalCkptNoop || w.ckptLock {
+		return nil, false, nil
 	}
-	// The wal-index header refresh and every pass state mutation run in
-	// their own WriterSections (the checkpoint's lock attempts may invoke
-	// the busy handler between them — its script drives other connections'
-	// transactions, which need the mutex too; C's walBusyLock likewise
-	// never runs inside a wal-index critical section).
+	if err := w.walLockExclusive(walLockCkpt, 1); err != nil {
+		if errors.Is(err, errWalBusy) {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	w.ckptLock = true
+	return func() {
+		if w.ckptLock {
+			w.walUnlockExclusive(walLockCkpt, 1)
+			w.ckptLock = false
+		}
+	}, false, nil
+}
+
+// checkpointAcquireWriter takes the WRITER lock for non-PASSIVE, non-NOOP
+// modes (wal.c:4334-4343). BUSY demotes the run to PASSIVE with the handler
+// disabled; other errors abort. The release closure mirrors the original
+// defer's still-held check.
+func (w *walWriter) checkpointAcquireWriter(mode WalCheckpointMode, session *walBusySession) (release func(), mode2 WalCheckpointMode, err error) {
+	mode2 = mode
+	if mode == WalCkptNoop || mode == WalCkptPassive || w.writeLock {
+		return nil, mode2, nil
+	}
+	if err := w.walBusyLockHandler(walLockWrite, 1, session); err != nil {
+		if errors.Is(err, errWalBusy) {
+			mode2 = WalCkptPassive
+			walBusySessionNone(session)
+			return nil, mode2, nil
+		}
+		return nil, mode2, err
+	}
+	w.writeLock = true
+	return func() {
+		if w.writeLock {
+			w.walUnlockExclusive(walLockWrite, 1)
+			w.writeLock = false
+		}
+	}, mode2, nil
+}
+
+// checkpointRun refreshes the wal-index, runs the passes (except NOOP), reads
+// the final result triple, and applies demotion's busy report. Each critical
+// section stays separate because busy-handler callbacks may run between them.
+func (w *walWriter) checkpointRun(mode, mode2 WalCheckpointMode, session *walBusySession) (busy, nLog, nCkpt int, err error) {
 	if err := w.wi.WriterSection(func() error {
 		return w.writerRefreshLocked()
 	}); err != nil {
