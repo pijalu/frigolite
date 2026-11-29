@@ -711,36 +711,46 @@ func (e *SelectEngine) seekOuterBoundValue(expr sql.Expr, tableEntry *schema.Ent
 	if !isRef || ref.Name == "*" {
 		return nil, false
 	}
-	// The reference must not resolve inside this statement: a qualified one
-	// must not name the FROM table's token, an unqualified one must not name
-	// one of the table's columns.
-	tok := strings.ToLower(schemaStrippedName(ref.Table))
-	ownToken := strings.ToLower(schemaStrippedName(alias))
-	if ownToken == "" {
-		ownToken = strings.ToLower(schemaStrippedName(tableEntry.Name))
-	}
-	if ref.Table != "" && tok == ownToken {
+	if e.seekOuterRefIsLocal(ref, tableEntry, alias) {
 		return nil, false
-	}
-	if ref.Table == "" {
-		for _, cd := range e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL) {
-			if strings.EqualFold(cd.Name, ref.Name) {
-				return nil, false
-			}
-		}
 	}
 	qual := ref.Name
 	if ref.Table != "" {
 		qual = ref.Table + "." + ref.Name
 	}
-	for _, outer := range e.OuterRowsForResolution() {
+	return seekOuterRowValue(e.OuterRowsForResolution(), qual, ref.Name)
+}
+
+// seekOuterRefIsLocal reports whether the reference resolves to this statement's
+// own table (a qualified token match or an unqualified declared column).
+func (e *SelectEngine) seekOuterRefIsLocal(ref *sql.ColumnRef, tableEntry *schema.Entry, alias string) bool {
+	tok := strings.ToLower(schemaStrippedName(ref.Table))
+	ownToken := strings.ToLower(schemaStrippedName(alias))
+	if ownToken == "" {
+		ownToken = strings.ToLower(schemaStrippedName(tableEntry.Name))
+	}
+	if ref.Table != "" {
+		return tok == ownToken
+	}
+	for _, cd := range e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL) {
+		if strings.EqualFold(cd.Name, ref.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// seekOuterRowValue looks the bound up in the enclosing rows, preferring the
+// schema-qualified spelling and falling back to the bare column name.
+func seekOuterRowValue(rows []Row, qual, name string) (interface{}, bool) {
+	for _, outer := range rows {
 		if outer == nil {
 			continue
 		}
 		if val, ok := outer.Get(qual); ok {
 			return execexpr.UnwrapCollatedValue(util.UnwrapColumnValue(val)), true
 		}
-		if val, ok := outer.Get(ref.Name); ok {
+		if val, ok := outer.Get(name); ok {
 			return execexpr.UnwrapCollatedValue(util.UnwrapColumnValue(val)), true
 		}
 	}
