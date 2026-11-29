@@ -252,47 +252,62 @@ func (e *DMLExecutor) exprsStructurallyEqual(destCols, srcCols []sql.ColumnDef, 
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
+	if equal, handled := exprsLeafEqual(destCols, srcCols, a, b); handled {
+		return equal
+	}
+	return e.exprsCompoundEqual(destCols, srcCols, a, b)
+}
+
+// exprsLeafEqual compares scalar leaf nodes; handled reports whether a was a leaf.
+func exprsLeafEqual(destCols, srcCols []sql.ColumnDef, a, b sql.Expr) (bool, bool) {
 	switch x := a.(type) {
 	case *sql.ColumnRef:
-		y, ok := b.(*sql.ColumnRef)
-		if !ok {
-			return false
-		}
-		dx, dOk := columnOrdinal(destCols, x.Name)
-		sy, sOk := columnOrdinal(srcCols, y.Name)
-		if dOk && sOk {
-			return dx == sy
-		}
-		// A reference that does not resolve to a declared column (SQLite's
-		// rowid in a CHECK constraint — insert4-12.x) has no ordinal to
-		// match: sqlite3ExprCompare's conservative verdict is DIFFERENT,
-		// which disables the transfer (12.2 expects 0 where 3.1's plain
-		// column checks expect 1).
-		return false
+		return exprColumnRefsEqual(destCols, srcCols, x, b), true
 	case *sql.NumericLit:
 		y, ok := b.(*sql.NumericLit)
-		return ok && strings.EqualFold(strings.TrimSpace(x.Value), strings.TrimSpace(y.Value))
+		return ok && strings.EqualFold(strings.TrimSpace(x.Value), strings.TrimSpace(y.Value)), true
 	case *sql.StringLit:
 		y, ok := b.(*sql.StringLit)
-		return ok && x.Value == y.Value
+		return ok && x.Value == y.Value, true
 	case *sql.NullLit:
 		_, ok := b.(*sql.NullLit)
-		return ok
+		return ok, true
 	case *sql.BlobLit:
 		y, ok := b.(*sql.BlobLit)
-		return ok && string(x.Value) == string(y.Value)
+		return ok && string(x.Value) == string(y.Value), true
+	}
+	return false, false
+}
+
+// exprColumnRefsEqual compares column references by declared ordinal.
+func exprColumnRefsEqual(destCols, srcCols []sql.ColumnDef, x *sql.ColumnRef, b sql.Expr) bool {
+	y, ok := b.(*sql.ColumnRef)
+	if !ok {
+		return false
+	}
+	dx, dOk := columnOrdinal(destCols, x.Name)
+	sy, sOk := columnOrdinal(srcCols, y.Name)
+	if dOk && sOk {
+		return dx == sy
+	}
+	// A reference that does not resolve to a declared column (SQLite's
+	// rowid in a CHECK constraint — insert4-12.x) has no ordinal to
+	// match: sqlite3ExprCompare's conservative verdict is DIFFERENT,
+	// which disables the transfer (12.2 expects 0 where 3.1's plain
+	// column checks expect 1).
+	return false
+}
+
+// exprsCompoundEqual dispatches compound AST node comparisons.
+func (e *DMLExecutor) exprsCompoundEqual(destCols, srcCols []sql.ColumnDef, a, b sql.Expr) bool {
+	switch x := a.(type) {
 	case *sql.ParenExpr:
 		y, ok := b.(*sql.ParenExpr)
 		return ok && e.exprsStructurallyEqual(destCols, srcCols, x.Expr, y.Expr)
 	case *sql.BinaryOp:
-		y, ok := b.(*sql.BinaryOp)
-		return ok && strings.EqualFold(x.Operator, y.Operator) &&
-			e.exprsStructurallyEqual(destCols, srcCols, x.Left, y.Left) &&
-			e.exprsStructurallyEqual(destCols, srcCols, x.Right, y.Right)
+		return exprBinaryOpsEqual(e, destCols, srcCols, x, b)
 	case *sql.UnaryOp:
-		y, ok := b.(*sql.UnaryOp)
-		return ok && strings.EqualFold(x.Operator, y.Operator) &&
-			e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand)
+		return exprUnaryOpsEqual(e, destCols, srcCols, x, b)
 	case *sql.IsNull:
 		y, ok := b.(*sql.IsNull)
 		return ok && e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand)
@@ -300,43 +315,73 @@ func (e *DMLExecutor) exprsStructurallyEqual(destCols, srcCols []sql.ColumnDef, 
 		y, ok := b.(*sql.IsNotNull)
 		return ok && e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand)
 	case *sql.InList:
-		y, ok := b.(*sql.InList)
-		if !ok || x.Negated != y.Negated || len(x.List) != len(y.List) {
-			return false
-		}
-		if !e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand) {
-			return false
-		}
-		for i := range x.List {
-			if !e.exprsStructurallyEqual(destCols, srcCols, x.List[i], y.List[i]) {
-				return false
-			}
-		}
-		return true
+		return exprInListsEqual(e, destCols, srcCols, x, b)
 	case *sql.Between:
-		y, ok := b.(*sql.Between)
-		if !ok || x.Negated != y.Negated {
-			return false
-		}
-		return e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand) &&
-			e.exprsStructurallyEqual(destCols, srcCols, x.Low, y.Low) &&
-			e.exprsStructurallyEqual(destCols, srcCols, x.High, y.High)
+		return exprBetweensEqual(e, destCols, srcCols, x, b)
 	case *sql.FuncCall:
-		y, ok := b.(*sql.FuncCall)
-		if !ok || len(x.Args) != len(y.Args) {
-			return false
-		}
-		if !strings.EqualFold(x.Name, y.Name) {
-			return false
-		}
-		for i := range x.Args {
-			if !e.exprsStructurallyEqual(destCols, srcCols, x.Args[i], y.Args[i]) {
-				return false
-			}
-		}
-		return true
+		return exprFuncCallsEqual(e, destCols, srcCols, x, b)
 	}
 	return false
+}
+
+// exprBinaryOpsEqual compares operator and both operands.
+func exprBinaryOpsEqual(e *DMLExecutor, destCols, srcCols []sql.ColumnDef, x *sql.BinaryOp, b sql.Expr) bool {
+	y, ok := b.(*sql.BinaryOp)
+	return ok && strings.EqualFold(x.Operator, y.Operator) &&
+		e.exprsStructurallyEqual(destCols, srcCols, x.Left, y.Left) &&
+		e.exprsStructurallyEqual(destCols, srcCols, x.Right, y.Right)
+}
+
+// exprUnaryOpsEqual compares operator and operand.
+func exprUnaryOpsEqual(e *DMLExecutor, destCols, srcCols []sql.ColumnDef, x *sql.UnaryOp, b sql.Expr) bool {
+	y, ok := b.(*sql.UnaryOp)
+	return ok && strings.EqualFold(x.Operator, y.Operator) &&
+		e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand)
+}
+
+// exprInListsEqual compares IN list operands, negation and every element.
+func exprInListsEqual(e *DMLExecutor, destCols, srcCols []sql.ColumnDef, x *sql.InList, b sql.Expr) bool {
+	y, ok := b.(*sql.InList)
+	if !ok || x.Negated != y.Negated || len(x.List) != len(y.List) {
+		return false
+	}
+	if !e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand) {
+		return false
+	}
+	for i := range x.List {
+		if !e.exprsStructurallyEqual(destCols, srcCols, x.List[i], y.List[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// exprBetweensEqual compares BETWEEN negation, operand and bounds.
+func exprBetweensEqual(e *DMLExecutor, destCols, srcCols []sql.ColumnDef, x *sql.Between, b sql.Expr) bool {
+	y, ok := b.(*sql.Between)
+	if !ok || x.Negated != y.Negated {
+		return false
+	}
+	return e.exprsStructurallyEqual(destCols, srcCols, x.Operand, y.Operand) &&
+		e.exprsStructurallyEqual(destCols, srcCols, x.Low, y.Low) &&
+		e.exprsStructurallyEqual(destCols, srcCols, x.High, y.High)
+}
+
+// exprFuncCallsEqual compares function name and every argument.
+func exprFuncCallsEqual(e *DMLExecutor, destCols, srcCols []sql.ColumnDef, x *sql.FuncCall, b sql.Expr) bool {
+	y, ok := b.(*sql.FuncCall)
+	if !ok || len(x.Args) != len(y.Args) {
+		return false
+	}
+	if !strings.EqualFold(x.Name, y.Name) {
+		return false
+	}
+	for i := range x.Args {
+		if !e.exprsStructurallyEqual(destCols, srcCols, x.Args[i], y.Args[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // columnOrdinal resolves a column name to its declared ordinal.

@@ -10,7 +10,6 @@ gocognit	33	execddl	renameColumnInTableSQL	./internal/execddl/alter_quotefix.go
 gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
 gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
-gocognit	41	execdml	(*DMLExecutor).exprsStructurallyEqual	./internal/execdml/insert_xferopt_helpers.go
 gocognit	37	execdml	(*DMLExecutor).extractRange	./internal/execdml/or.go
 gocognit	46	execdml	(*DMLExecutor).orPlanSelectRows	./internal/execdml/or.go
 gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go
@@ -65,7 +64,6 @@ gocyclo	16	execdml	(*DMLExecutor).execDeleteInner	./internal/execdml/delete.go
 gocyclo	20	execdml	(*DMLExecutor).indexConflictEntry	./internal/execdml/dml_corrupt.go
 gocyclo	17	execdml	(*DMLExecutor).execInsertInnerBody	./internal/execdml/insert_core.go
 gocyclo	18	execdml	(*DMLExecutor).insertRowSh	./internal/execdml/insert_row.go
-gocyclo	46	execdml	(*DMLExecutor).exprsStructurallyEqual	./internal/execdml/insert_xferopt_helpers.go
 gocyclo	16	execdml	(*DMLExecutor).extractEquality	./internal/execdml/or.go
 gocyclo	22	execdml	(*DMLExecutor).extractRange	./internal/execdml/or.go
 gocyclo	25	execdml	(*DMLExecutor).orPlanSelectRows	./internal/execdml/or.go
