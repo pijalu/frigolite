@@ -1140,7 +1140,9 @@ func commandIf(i *Interp, rawWords []rawWord, args []string, localVars map[strin
 	return i.cmdIf(rawWords, localVars)
 }
 
-func commandSwitch(i *Interp, rawWords []rawWord, args []string, localVars map[string]string) error {
+// parseSwitchOptions returns the comparison mode and the index of the switch
+// value. A `--` option terminates parsing and is consumed.
+func parseSwitchOptions(args []string) (string, int, error) {
 	mode := "glob"
 	index := 0
 	for index < len(args) && strings.HasPrefix(args[index], "-") {
@@ -1148,14 +1150,35 @@ func commandSwitch(i *Interp, rawWords []rawWord, args []string, localVars map[s
 		case "-exact", "-glob", "-regexp":
 			mode = strings.TrimPrefix(args[index], "-")
 		case "--":
-			index++
-			goto optionsDone
+			return mode, index + 1, nil
 		default:
-			return fmt.Errorf("bad switch option %q", args[index])
+			return "", 0, fmt.Errorf("bad switch option %q", args[index])
 		}
 		index++
 	}
-optionsDone:
+	return mode, index, nil
+}
+
+// switchPatternMatches applies the selected switch comparison mode.
+func switchPatternMatches(mode, value, pattern string) bool {
+	switch mode {
+	case "exact":
+		return value == pattern
+	case "glob":
+		matched, _ := filepath.Match(pattern, value)
+		return matched
+	case "regexp":
+		matched, _ := regexp.MatchString(pattern, value)
+		return matched
+	}
+	return false
+}
+
+func commandSwitch(i *Interp, rawWords []rawWord, args []string, localVars map[string]string) error {
+	mode, index, err := parseSwitchOptions(args)
+	if err != nil {
+		return err
+	}
 	if len(args)-index < 2 {
 		return fmt.Errorf("wrong # args: should be \"switch ?options? string {pattern body ...}\"")
 	}
@@ -1171,16 +1194,7 @@ optionsDone:
 			defaultBody = body
 			continue
 		}
-		matched := false
-		switch mode {
-		case "exact":
-			matched = value == pattern
-		case "glob":
-			matched, _ = filepath.Match(pattern, value)
-		case "regexp":
-			matched, _ = regexp.MatchString(pattern, value)
-		}
-		if matched {
+		if switchPatternMatches(mode, value, pattern) {
 			// TCL switch fallthrough: a body of "-" defers to the next
 			// pattern's body (make_expr2's `== - IS {...}`).
 			for body == "-" && n+2 < len(pairs) {

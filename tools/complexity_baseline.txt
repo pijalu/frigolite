@@ -1,3 +1,2 @@
-gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	(*Interp).cmdSet	./tools/tclconvert/tcl/interp.go
 gocyclo	16	tcl	(*Interp).emitRuntimeLoop	./tools/tclconvert/tcl/interp.go
