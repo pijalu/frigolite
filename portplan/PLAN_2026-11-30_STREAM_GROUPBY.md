@@ -1,0 +1,104 @@
+# Plan 2026-11-30 — streaming group-by: expression key terms
+
+Consumes the index/scan perf unit's lever 5a restart recipe
+(HANDOFF_2026-11-29_INDEX_PERF.md). Measure-first; behavior-preserving;
+general mechanisms only (plan/GUIDELINES.md §1j).
+
+## Measurement (2026-11-29/30)
+
+- perfbench group-by shape `SELECT b%7, count(*) FROM t GROUP BY 1`:
+  86 ops/s vs sqlite 240 (3.2×). Phase profile (`ONLYPHASE=group-by
+  CPUPROFILE=... go run . -reps 1 -scan-passes 800`): ~86% of the window
+  is GC/memory-manager coordination (madvise 29%, kevent 25%) — allocation
+  churn, not compute; the engine is ~10% of samples.
+- Root cause chain: `SELECT b%7 ... GROUP BY 1` → `resolveGroupByOrdinals`
+  maps the ordinal to the output expression `b%7` →
+  `compileGroupedAggFeed`'s `compileKeyTerms` requires EVERY term to be a
+  plain unqualified column ref (`groupByFastRef`) → the shape falls back to
+  the generic path (`evalAggregatesGroupBy`), which clones a row map per
+  input row, partitions ALL rows under string keys (retained to phase end —
+  O(rows) memory), and re-walks each group's rows per output aggregate.
+
+## Seam analysis (the machinery exists; the key-term shape is the gap)
+
+- The streaming grouped feed ALREADY EXISTS and is wired
+  (`select_feed_compile.go:33` → `compileGroupedAggFeed`,
+  select_agg_groupfeed.go): OP_AggStep/OP_AggFinal parity — per-group
+  accumulator state, first-row key values, collated-key merge
+  (`resolveGroupKeyMiss`), typed integral buckets, `finishGroupedAggFeed`
+  output assembly. It is only reached for PLAIN-COLUMN keys.
+- Feed step sites: `rowid_range.go:818` (covered-range scan) and
+  `rowid_seek.go:64` (seek path) — both pass `srow.Values` (positional
+  decode) + rowID, and explicitly skip row-map materialization in feed
+  mode ("The feed reads only phase-1-decoded columns; no refill, no output
+  rows or row maps").
+- Generic key computation (`computeGroupByKeyValues`,
+  select_agg_walk.go:432): per term — plain-ref fast path reads the row
+  value; otherwise `e.ctx.EvalExpr(expr, row)` against the Row map;
+  `fillGroupKeyTerm` derives the collation tag from the evaluated value's
+  CollatedValue wrapper and serializes via `collationGroupKey`.
+- Output assembly (`buildGroupByAggRow` semantics): group-term columns
+  reuse the key value; `SELECT *`/bare columns read `groupRows[0]` (the
+  feed keeps the first row's KEY VALUES only — bare non-term columns are
+  rejected by `compileOutputs`); min/max bare-column reordering
+  (`reorderRowsForMinMaxSource`) requires rows the feed does not keep —
+  statements with those stay generic (existing guard).
+
+## Slice 1 — expression key terms (this unit's implementation)
+
+Extend `compileKeyTerms` to accept non-ref terms as compiled EXPRESSION
+keys; the partition evaluates them per row. Everything else (outputs,
+finish, ordering, merge) is unchanged feed code.
+
+Design:
+
+1. `groupFeedPartition` gains `keyExprs []sql.Expr` (nil slot = expression
+   term) and, when any expression term exists, `keyRowNames []string` +
+   `keyRowDefs []sql.ColumnDef` — the synthetic row's name→positional map.
+2. Compile guard for an expression term (each false branch names its
+   hazard):
+   - no aggregate Call nodes (parser rejects already — defensive),
+   - no subquery/parameter nodes (outer-row/subquery resolution needs the
+     group-phase context the scan lacks),
+   - every referenced column resolves to a PLAIN STORED column of this
+     table (generated columns, ADD-COLUMN defaults past the record width
+     and rowid-alias defaults keep the generic path — the synthetic row's
+     values must be exactly the phase-1 decode),
+   - otherwise the term compiles to an expr term.
+3. Step time (`group.step`): slot terms read `values[slot]` as today;
+   expression terms evaluate `p.e.ctx.EvalExpr(expr, synthRow)` where
+   `synthRow` is a name→value Row built ONCE PER ROW from `keyRowNames` +
+   the positional values (only when expression terms exist — plain-column
+   statements keep today's zero-map path). The evaluated value goes through
+   the SAME `fillGroupKeyTerm` the generic path uses (collation tag from
+   the CollatedValue wrapper, identical serialization), and eval errors
+   patch the term exactly like `computeGroupByKeyValues`'s error branch
+   ("\x00" key, nil value).
+4. Outputs/finish/order/merge: unchanged — `compileOutputs`' term
+   projection matches expression terms the same way (the first-seen key
+   value), `finishGroupedAggFeed` emits per-group rows.
+
+Behavior contract: key equality, collated merge, storage-class tags, group
+ordering, and every aggregate's Step/Final are the EXISTING feed code; the
+expression value is produced by the same EvalExpr the generic path runs,
+against a row whose stored-column values are the same phase-1 decode.
+
+## Verification
+
+1. Native pins BEFORE the engine change (`frigolite_groupby_stream_test.go`
+   or adjacent): expression-key GROUP BY shapes — arithmetic keys (b%7),
+   expression + plain mixed multi-term keys, NULL-producing key terms
+   (error-branch patch), COLLATE-tagged expression keys, expression keys
+   over INTEGER PRIMARY KEY alias, empty-table and single-group edges,
+   HAVING/DISTINCT/ORDER BY/window shapes still served by the generic path
+   (unchanged results), oracle-checked against /usr/bin/sqlite3 3.54.
+2. ONLYPHASE=group-by phase-isolated A/B vs the pre-slice worktree.
+3. Full coverage gate (whole-harness leaf diff NEW=0 — the grouped-feed
+   families and every GROUP BY-bearing family exercise the change).
+4. go build/vet/staticcheck ./internal/execquery/, package tests, SOLID.
+
+## Slice 2 (queued, own plan)
+
+Typed (record-bytes) stepping for the grouped feed: `stepDirect`-style
+per-row key + argument feeding without the phase-1 decode. Bigger; only if
+slice 1's A/B leaves the decode itself dominant.
