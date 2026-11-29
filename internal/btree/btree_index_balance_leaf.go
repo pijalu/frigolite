@@ -18,56 +18,100 @@ import (
 // absorbed. A parent-boundary rebuild covers any output page the window adds,
 // so no sibling split result is handed up to the caller.
 func (t *BTree) balanceIndexLeafSplit(pg *pager.Page, page *storage.BTreePage, parentPgno uint32, newCell *storage.Cell, newCellData []byte, bulk bool) (bool, []leafSplitResult, error) {
+	w, levels, ok, err := t.planIndexLeafSplit(pg, page, parentPgno, newCell, newCellData, bulk)
+	if err != nil || !ok {
+		return false, nil, err
+	}
+	defer w.release()
+	return t.commitIndexLeafSplit(w, levels)
+}
+
+// planIndexLeafSplit gathers and fully prepares a leaf window. It releases the
+// window on every bail; a successful return hands ownership to the caller.
+func (t *BTree) planIndexLeafSplit(pg *pager.Page, page *storage.BTreePage, parentPgno uint32, newCell *storage.Cell, newCellData []byte, bulk bool) (w *indexLeafWindow, levels []*indexBalanceCascadeLevel, ok bool, err error) {
+	w, ok, err = t.gatherPreparedIndexLeafWindow(pg, page, parentPgno, newCell, newCellData, bulk)
+	if !ok || err != nil {
+		return nil, nil, false, err
+	}
+	window := w
+	defer func() {
+		if !ok {
+			window.release()
+		}
+	}()
+	levels, ok, err = t.prepareIndexLeafSplitWindow(w)
+	if !ok || err != nil {
+		return nil, nil, false, err
+	}
+	return w, levels, true, nil
+}
+
+// gatherPreparedIndexLeafWindow reads the parent, gathers the balance window,
+// and builds the leaf window with its bulk flag set.
+func (t *BTree) gatherPreparedIndexLeafWindow(pg *pager.Page, page *storage.BTreePage, parentPgno uint32, newCell *storage.Cell, newCellData []byte, bulk bool) (*indexLeafWindow, bool, error) {
 	if t.isTable || parentPgno == 0 {
-		return false, nil, nil
+		return nil, false, nil
 	}
 	parentPg, err := t.pager.ReadPage(parentPgno)
 	if err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
 	parentCo := contentOffset(parentPg.PageNum)
 	parent, err := storage.ParsePage(parentPg.Data, int(t.pageSize), parentCo)
 	if err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
 	ptrBase := parentCo + cellPtrOffset(parent.PageType)
 	g, ok, err := t.gatherIndexBalancePages(parentPg, parent, parentCo, ptrBase, pg.PageNum, bulk)
 	if !ok || err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
 	w, ok, err := t.gatherIndexLeafWindow(parentPg, parent, ptrBase, g, pg, page, newCell, newCellData)
 	if !ok || err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
-	defer w.release()
 	w.bulk = bulk
+	return w, true, nil
+}
+
+// prepareIndexLeafSplitWindow completes the room checks and page allocation
+// for an already gathered leaf window. A bail leaves w.parentPlan nil or the
+// window otherwise unreleased by the caller.
+func (t *BTree) prepareIndexLeafSplitWindow(w *indexLeafWindow) ([]*indexBalanceCascadeLevel, bool, error) {
 	t.planIndexLeafWindow(w)
 	if w.parentPlan == nil {
-		return false, nil, nil
+		return nil, false, nil
 	}
 	levels, fits, err := t.planIndexBalanceCascade(w.parentPlan)
 	if err != nil || !fits {
-		return false, nil, err
+		return nil, false, err
 	}
 	// Planning copied every boundary payload. Release the consumed cells'
-	// overflow chains BEFORE replacement parent dividers are encoded so their
+	// overflow chains BEFORE replacement dividers are encoded so their
 	// allocation reclaims those pages (btree.c insertCell inherits the chain
 	// in place; free-then-realloc has the same net effect).
 	if err := t.freeConsumedLeafDividerChains(w); err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
 	// All room checks passed. Allocate and encode only now so an atomic bail
 	// can never strand a page or an overflow chain.
 	if err := prepareLeafWindowPages(t, w); err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
 	if err := t.prepareCascadeLevels(levels, w.outPages[:len(w.cntNew)]); err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
 	top := cascadeTopPlan(w.parentPlan, levels)
 	if err := t.prepareIndexBalanceParent(top); err != nil {
-		return false, nil, err
+		return nil, false, err
 	}
+	return levels, true, nil
+}
+
+// commitIndexLeafSplit encodes the prepared parent, interior cascade, and
+// leaf pages. Caller owns the window and releases it after this returns.
+func (t *BTree) commitIndexLeafSplit(w *indexLeafWindow, levels []*indexBalanceCascadeLevel) (bool, []leafSplitResult, error) {
+	top := cascadeTopPlan(w.parentPlan, levels)
 	if err := t.commitIndexBalanceParent(top); err != nil {
 		return false, nil, err
 	}

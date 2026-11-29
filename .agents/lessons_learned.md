@@ -3329,3 +3329,7 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   when the split anchor is outside the gathered window. Extracting its window
   helpers must preserve both sentinel decisions and read the last page before
   replacing `anchorIdx` with `len(pages)`.
+- A deferred release in a function with NAMED returns must capture the resource
+  in a separate local before installing the defer. Returning `nil` for that
+  named resource on a bail overwrites it before the defer runs, so a guard like
+  `if !ok { w.release() }` dereferences nil. Capture `window := w` first.
