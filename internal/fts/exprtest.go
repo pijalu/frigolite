@@ -493,35 +493,51 @@ func fts3GetNextRegularToken(ctx *fts3ParseCtx, z string, skip, base int) (*fts3
 // the expression; the returned offset is the end of the token.
 func fts3GetNextToken(ctx *fts3ParseCtx, iCol, pos int) (*fts3ExprNode, int, error) {
 	expr := ctx.expr
-	// The next token at or after pos.
-	for ctx.tokIdx < len(ctx.allTokens) && ctx.allTokens[ctx.tokIdx].Start < pos {
-		ctx.tokIdx++
+	tok, ok, stop := fts3NextToken(ctx, pos)
+	if !ok {
+		return nil, stop, nil
 	}
-	if ctx.tokIdx >= len(ctx.allTokens) {
-		// No token: the input ends here (or holds only delimiters).
-		if barred := findBarredChar(expr[pos:], ctx.enableParen); barred >= 0 {
-			return nil, pos + barred, nil
-		}
-		return nil, len(expr), nil
-	}
-	tok := ctx.allTokens[ctx.tokIdx]
-	// SQLite retries tokenization on input truncated at the first quote or
-	// parenthesis. When that delimiter precedes the next token, consume only
-	// the prefix and leave the token available for the next parser segment.
-	if barred := findBarredChar(expr[pos:tok.Start], ctx.enableParen); barred >= 0 {
-		return nil, pos + barred, nil
-	}
-	ctx.tokIdx++
 	// The tokenizer must not have swallowed a quote or a bracket.
 	end := tok.End
 	if barred := findBarredChar(expr[tok.Start:end], ctx.enableParen); barred >= 0 {
 		end = tok.Start + barred
 	}
+	return fts3BuildPhraseNode(ctx, iCol, tok, end)
+}
+
+// fts3NextToken advances to the first token at or after pos. ok=false returns
+// the offset to consume instead: either a barred delimiter (quote/paren) before
+// the next token, or the end of the input when none remains.
+func fts3NextToken(ctx *fts3ParseCtx, pos int) (tok OffsetToken, ok bool, stop int) {
+	expr := ctx.expr
+	for ctx.tokIdx < len(ctx.allTokens) && ctx.allTokens[ctx.tokIdx].Start < pos {
+		ctx.tokIdx++
+	}
+	if ctx.tokIdx >= len(ctx.allTokens) {
+		if barred := findBarredChar(expr[pos:], ctx.enableParen); barred >= 0 {
+			return tok, false, pos + barred
+		}
+		return tok, false, len(expr)
+	}
+	tok = ctx.allTokens[ctx.tokIdx]
+	// SQLite retries tokenization on input truncated at the first quote or
+	// parenthesis: consume only the prefix and leave the token for the next
+	// parser segment.
+	if barred := findBarredChar(expr[pos:tok.Start], ctx.enableParen); barred >= 0 {
+		return tok, false, pos + barred
+	}
+	ctx.tokIdx++
+	return tok, true, 0
+}
+
+// fts3BuildPhraseNode builds the phrase node for a token, applying a trailing
+// '*' prefix marker and the '-' / '^' term modifiers.
+func fts3BuildPhraseNode(ctx *fts3ParseCtx, iCol int, tok OffsetToken, end int) (*fts3ExprNode, int, error) {
+	expr := ctx.expr
 	phrase := &fts3Phrase{column: iCol}
-	// The phrase text is the tokenizer's (case-folded) term, as in C's
-	// aToken[i].z — a demoted keyword renders lowercased ("NEAR//" → the
-	// token "near", fts3expr.test 3.14). Only a delimiter-truncated token
-	// falls back to the raw slice.
+	// The phrase text is the tokenizer's (case-folded) term (C's aToken[i].z):
+	// a demoted keyword renders lowercased ("NEAR//" -> "near", fts3expr.test
+	// 3.14). Only a delimiter-truncated token falls back to the raw slice.
 	tokenText := tok.Term
 	if end != tok.End {
 		tokenText = expr[tok.Start:end]
