@@ -374,7 +374,41 @@ func (e *Engine) autocommitReadLockKey(stmt sql.Stmt) string {
 	if e.stmtWALMode(stmt, schemaName) {
 		return ""
 	}
+	// A PRIVATE :memory: database's per-connection lock key can never
+	// contend (each Open(":memory:") is its own store; shared memdb stores
+	// keep their file:-prefixed identity key — memdb2's COMMIT-upgrade
+	// refusal needs it): the statement-lifetime read mark is pure overhead
+	// there, two allocations + a registry probe per SELECT.
+	if ctx := e.stmtTargetDB(stmt, schemaName); ctx != nil && ctx.IsMemory &&
+		!strings.HasPrefix(ctx.FilePath, "file:") {
+		return ""
+	}
 	return e.stmtLockKey(stmt, schemaName, false)
+}
+
+// stmtTargetDB resolves the DatabaseContext a statement's lock would name
+// (stmtLockKey's table-first resolution, returning the context instead of
+// the key).
+func (e *Engine) stmtTargetDB(stmt sql.Stmt, schemaName string) *DatabaseContext {
+	var tableName string
+	switch s := stmt.(type) {
+	case *sql.InsertStmt:
+		tableName = s.Table
+	case *sql.UpdateStmt:
+		tableName = s.Table
+	case *sql.DeleteStmt:
+		tableName = s.Table
+	case *sql.SelectStmt:
+		if s.From.Name != "" {
+			tableName = s.From.Name
+		}
+	}
+	if tableName != "" {
+		if _, ctx, err := e.findTable(tableName); err == nil && ctx != nil {
+			return ctx
+		}
+	}
+	return e.GetDB(schemaName)
 }
 
 // acquireAutocommitReadLock takes the statement-lifetime SHARED mark for an

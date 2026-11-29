@@ -145,6 +145,25 @@ Evidence: point-select A/B 633.6k -> 755.7k ops/s median = **1.19×**
 2.56× -> ~2.0×); execquery tests green; full coverage gate NEW=0 at
 67.9%.
 
+## Lockreg skip for private memory dbs LANDED (2026-11-30)
+
+The point-select profile's statement bundle included lockreg
+TrySetSharedTx (2 allocations/op) + the unlock closure per autocommit
+SELECT. A PRIVATE :memory: database's per-connection lock key can never
+contend (each Open(":memory:") is its own store; shared memdb stores keep
+their file:-prefixed identity key — memdb2's COMMIT-upgrade refusal needs
+it), so `autocommitReadLockKey` now skips the statement-lifetime read mark
+for private memory databases (stmtTargetDB resolves the statement's
+DatabaseContext; the explicit-transaction marks and PRAGMA lock_status
+parity keep their behavior).
+
+Evidence: point-select A/B 629k -> 861k ops/s = **1.37×** — the point-
+select gap FLIPPED: frigolite (861k) now runs faster than the oracle
+(567k), the template cache's parse amortization exceeding SQLite's own
+prepare cost. Native lock-affected tests (TestNativeThread*/TestWalMVCC/
+TestNativeConcurrent) green; exec + lockreg packages green; full coverage
+gate NEW=0 at 67.9%.
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:

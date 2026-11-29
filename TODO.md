@@ -264,8 +264,9 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    scan ~1.13x (offset gate + single-slot lane fusion landed 1.29x/1.85x),
    indexed-select ~2.0x (stat-probe + KeyInfo memo pair 1.19x + operand
    scope shape memo 1.28x), indexed-update ~3x (probe memo landed),
-   count-star 6.95x, point-delete ~1.36x (unpacked comparator 1.20x +
-   operand scope memo), indexed-delete 1.10x via the packed-vs-unpacked
+   count-star 6.95x, point-select FASTER than the
+   oracle (operand scope memo 1.19x + lockreg skip 1.37x), point-delete
+   landed 1.20x / indexed-delete 1.10x via the packed-vs-unpacked
    comparator, insert ~4.4x (the insert-probe descent landed 1.10x)
    (index maintenance; balanceIndexLeafSplit 70% of InsertCell), scan
    lane fusion queued. Restart recipes in
