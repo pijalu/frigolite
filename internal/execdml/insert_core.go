@@ -111,16 +111,7 @@ func (e *DMLExecutor) execInsertInnerBody(s *sql.InsertStmt, h *insertEndHooks) 
 	// it; nested trigger-body statements leave it untouched. This runs
 	// BEFORE the table/view dispatch so an INSTEAD OF trigger fired by a
 	// view INSERT (fts5connect 4.x: REPLACE INTO v4) inherits the policy.
-	outerPrev := e.ctx.OuterOrConflict()
-	// The firing (depth-0) statement always publishes its policy — including
-	// a nested depth-0 re-entry from a trigger body (each trigger step runs
-	// at depth 0 via Engine.Exec). A trigger body step that fires its own
-	// triggers must not clobber the outer firing policy with its own weaker
-	// one: only publish when no outer policy is active.
-	if e.shouldPublishOuterConflict(outerPrev) {
-		e.publishOuterInsertConflict(s)
-		defer e.ctx.SetOuterOrConflict(outerPrev)
-	}
+	defer e.publishInsertConflictPolicy(s)()
 	tableEntry, dbCtx, res := e.resolveInsertTarget(s)
 	if res != nil {
 		return res
@@ -131,11 +122,7 @@ func (e *DMLExecutor) execInsertInnerBody(s *sql.InsertStmt, h *insertEndHooks) 
 	// entry (post echo-rewrite, post view dispatch — view targets never
 	// reach this point) is authoritative; finishInsertEndHooks applies the
 	// flush on every exit, matching the historical defer.
-	if h != nil {
-		if _, isFTS5 := e.ctx.FTS5Tables()[tableEntry.Name]; isFTS5 {
-			h.fts5Entry = tableEntry
-		}
-	}
+	e.tagFTS5InsertEntry(h, tableEntry)
 	// build.c sqlite3AddColumnToList: every name in the INSERT column list
 	// must be a real table column ("table t has no column named z").
 	if res := e.checkInsertColumnList(tableEntry, s); res != nil {
@@ -191,11 +178,8 @@ func (e *DMLExecutor) execInsertInnerBody(s *sql.InsertStmt, h *insertEndHooks) 
 	// order); the hook-free fast path (h == nil) cannot reach this with a
 	// pending write because insertNeedsEndHooks gates AUTOINCREMENT tables
 	// onto the hooked wrapper.
-	if needSeq, seqPg, seqRoot, seqTable, res := e.autoIncStatementSetup(dbCtx, tableEntry); res != nil {
+	if res := e.setupAutoIncInsertHooks(dbCtx, tableEntry, h); res != nil {
 		return res
-	} else if needSeq && h != nil {
-		h.kind |= hookAutoInc
-		h.seqPg, h.seqRoot, h.seqTable = seqPg, seqRoot, seqTable
 	}
 
 	// RETURNING validation runs first (a bad column list fails the statement
@@ -212,12 +196,7 @@ func (e *DMLExecutor) execInsertInnerBody(s *sql.InsertStmt, h *insertEndHooks) 
 	// fails the whole statement must be rolled back (SQLite statement journal).
 	// The journal opens at this exact point (after the routed bodies, before
 	// the row writes) and finishInsertEndHooks applies its rollback.
-	if h != nil {
-		if stmt := e.insertReplaceJournal(dbCtx, s); stmt != nil {
-			h.kind |= hookReplace
-			h.replaceCtx, h.replaceStmt = dbCtx, stmt
-		}
-	}
+	e.setupInsertReplaceJournal(dbCtx, s, h)
 
 	return e.execInsertTuples(dbCtx, tableEntry, colDefs, s)
 }
