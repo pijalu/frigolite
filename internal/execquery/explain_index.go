@@ -415,82 +415,24 @@ func (e *SelectEngine) forEachOrderServingIndex(tableName string, terms []orderT
 	}
 	// The candidate indexes come from the FROM table's OWNING schema: an
 	// attached database's same-named indexes are separate b-trees with
-	// their own stored orders (e_reindex 2.4.x: REINDEX main.t1 must not
-	// plan aux.t1's index walk through main's entry).
-	_, tblCtx, err := e.ctx.FindTable(tableName)
-	if err != nil || tblCtx == nil {
-		return
-	}
-	entries, err := tblCtx.Schema.GetEntries("")
-	if err != nil {
+	// their own stored orders (e_reindex 2.4.x).
+	entries, ok := e.orderServingIndexEntries(tableName)
+	if !ok {
 		return
 	}
 	// Schema-qualified FROM names ("aux.t1") match entries by the bare
 	// object name; the collation lookups resolve the qualified spelling.
 	objName := unqualifiedObjectName(tableName)
-	// The table's declared per-column collations (the fallback both sides
-	// resolve through when neither the term nor the index declares one).
-	tableColls := map[string]string{}
+	tableColls := e.tableDeclaredCollations(tableName, objName, entries)
 	for _, entry := range entries {
-		if entry.Type == "table" && strings.EqualFold(entry.Name, objName) {
-			for _, def := range e.ctx.ParseColumnDefs(tableName, entry.SQL) {
-				tableColls[strings.ToLower(def.Name)] = def.Collate
-			}
-			break
-		}
-	}
-	declared := func(explicit, col string) string {
-		if explicit != "" {
-			return explicit
-		}
-		if c := tableColls[strings.ToLower(col)]; c != "" {
-			return c
-		}
-		return "BINARY"
-	}
-	for _, entry := range entries {
-		if entry.Type != "index" || !strings.EqualFold(entry.TblName, objName) || e.indexIsUnordered(entry.Name) {
+		keyTerms, indexCols, ok := e.orderServingIndexShape(entry, objName, terms, tableName)
+		if !ok {
 			continue
 		}
-		indexCols := e.indexEntryColumns(entry)
-		// where.c's order walk covers the trailing rowid column of a rowid
-		// table (nColumn == nKeyCol+1): a final rowid-named ORDER BY term
-		// rides the index entry's rowid tail (where-12.2's ORDER BY b, a).
-		// The tail needs no collation (XN_ROWID compares numerically) and
-		// its direction follows the scan. WITHOUT ROWID tables have no tail.
-		keyTerms := terms
-		if len(terms) == len(indexCols)+1 && len(e.withoutRowidPKCols(tableName)) == 0 &&
-			e.isRowidTailTermName(tableName, terms[len(terms)-1].col) {
-			keyTerms = terms[:len(terms)-1]
-		}
-		if !orderTermsMatchIndexCols(indexCols, keyTerms) {
+		if !orderIndexCollationsMatch(entry, keyTerms, indexCols, tableColls) {
 			continue
 		}
-		// The index definition's explicit per-column COLLATE; autoindex
-		// entries (empty SQL) carry the table constraint's collations —
-		// resolved through the table column's declared collation below.
-		explicit := sql.ParseIndexColumnCollations(entry.SQL)
-		match := true
-		for i, term := range keyTerms {
-			idxExplicit := ""
-			if i < len(explicit) {
-				idxExplicit = explicit[i]
-			}
-			if !strings.EqualFold(declared(idxExplicit, indexCols[i]), declared(term.coll, term.col)) {
-				match = false
-				break
-			}
-		}
-		if !match {
-			continue
-		}
-		if entry.SQL != "" && strings.Contains(strings.ToUpper(entry.SQL), " WHERE ") &&
-			!(where != nil && e.partialIndexImplied(entry, where)) {
-			// A partial index only delivers an order for the rows its
-			// predicate admits — the walk must not serve a statement that
-			// can emit rows outside it (upsert1-320: ORDER BY b, a over a
-			// (b) WHERE b>10 partial index ordered the in-predicate row
-			// first and left the rest at the tail).
+		if !e.orderPartialIndexOK(entry, where) {
 			continue
 		}
 		if visit(indexLookupToken(entry.Name)) {
@@ -502,6 +444,88 @@ func (e *SelectEngine) forEachOrderServingIndex(tableName string, terms []orderT
 	if pkCols := e.withoutRowidPKCols(tableName); len(pkCols) >= len(terms) && colsPrefixMatch(pkCols, orderTermNames(terms)) {
 		visit("PRIMARY KEY")
 	}
+}
+
+// orderServingIndexEntries returns the FROM table's owning-schema entries.
+func (e *SelectEngine) orderServingIndexEntries(tableName string) ([]*schema.Entry, bool) {
+	_, tblCtx, err := e.ctx.FindTable(tableName)
+	if err != nil || tblCtx == nil {
+		return nil, false
+	}
+	entries, err := tblCtx.Schema.GetEntries("")
+	if err != nil {
+		return nil, false
+	}
+	return entries, true
+}
+
+// tableDeclaredCollations collects the table's per-column declared collations
+// (the fallback when neither term nor index declares one).
+func (e *SelectEngine) tableDeclaredCollations(tableName, objName string, entries []*schema.Entry) map[string]string {
+	colls := map[string]string{}
+	for _, entry := range entries {
+		if entry.Type == "table" && strings.EqualFold(entry.Name, objName) {
+			for _, def := range e.ctx.ParseColumnDefs(tableName, entry.SQL) {
+				colls[strings.ToLower(def.Name)] = def.Collate
+			}
+			break
+		}
+	}
+	return colls
+}
+
+// effectiveCollation resolves a term or index column's collation: explicit,
+// else the table column's declared collation, else BINARY.
+func effectiveCollation(explicit, col string, tableColls map[string]string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if c := tableColls[strings.ToLower(col)]; c != "" {
+		return c
+	}
+	return "BINARY"
+}
+
+// orderServingIndexShape checks whether an index can serve the ORDER BY by
+// its leading key columns, including the rowid-tail rule of where.c.
+func (e *SelectEngine) orderServingIndexShape(entry *schema.Entry, objName string, terms []orderTermCol, tableName string) ([]orderTermCol, []string, bool) {
+	if entry.Type != "index" || !strings.EqualFold(entry.TblName, objName) || e.indexIsUnordered(entry.Name) {
+		return nil, nil, false
+	}
+	indexCols := e.indexEntryColumns(entry)
+	keyTerms := terms
+	if len(terms) == len(indexCols)+1 && len(e.withoutRowidPKCols(tableName)) == 0 &&
+		e.isRowidTailTermName(tableName, terms[len(terms)-1].col) {
+		keyTerms = terms[:len(terms)-1]
+	}
+	if !orderTermsMatchIndexCols(indexCols, keyTerms) {
+		return nil, nil, false
+	}
+	return keyTerms, indexCols, true
+}
+
+// orderIndexCollationsMatch compares each key term's effective collation with
+// the index column's declared collation. Autoindex entries (empty SQL) carry
+// no explicit collations and resolve through the table columns.
+func orderIndexCollationsMatch(entry *schema.Entry, keyTerms []orderTermCol, indexCols []string, tableColls map[string]string) bool {
+	explicit := sql.ParseIndexColumnCollations(entry.SQL)
+	for i, term := range keyTerms {
+		idxExplicit := ""
+		if i < len(explicit) {
+			idxExplicit = explicit[i]
+		}
+		if !strings.EqualFold(effectiveCollation(idxExplicit, indexCols[i], tableColls), effectiveCollation(term.coll, term.col, tableColls)) {
+			return false
+		}
+	}
+	return true
+}
+
+// orderPartialIndexOK rejects a partial index whose predicate does not imply
+// every row the statement can emit (upsert1-320).
+func (e *SelectEngine) orderPartialIndexOK(entry *schema.Entry, where sql.Expr) bool {
+	return entry.SQL == "" || !strings.Contains(strings.ToUpper(entry.SQL), " WHERE ") ||
+		(where != nil && e.partialIndexImplied(entry, where))
 }
 
 // unqualifiedObjectName strips a leading schema prefix ("aux.t1" -> "t1").
