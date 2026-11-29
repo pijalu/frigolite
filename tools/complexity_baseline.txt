@@ -14,7 +14,6 @@ gocyclo	17	execdml	(*DMLExecutor).wrSeekRowByPK	./internal/execdml/wr_index_tail
 gocyclo	16	execexpr	atoi64Prefix	./internal/execexpr/expression_inlist.go
 gocyclo	16	execexpr	(*Evaluator).evalBinaryOp	./internal/execexpr/expression_rowvalue.go
 gocyclo	19	execquery	scanSpanIdentStart	./internal/execquery/select_colname_modes.go
-gocyclo	19	execquery	(*SelectEngine).execRealTableSelect	./internal/execquery/select_exec.go
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
 gocyclo	19	execquery	(*SelectEngine).selectIndexSeekPlanFor	./internal/execquery/select_index_seek.go
 gocyclo	17	execquery	(*SelectEngine).joinBaseWalkCandidate	./internal/execquery/select_join_scan.go

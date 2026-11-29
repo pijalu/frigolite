@@ -337,10 +337,13 @@ func (e *SelectEngine) execRealTableSelect(s *sql.SelectStmt) *Result {
 		e.currentScanTable = s.From.As
 	}
 	defer func() { e.currentScanTable = prevScanTable }()
-	// JOIN base loop (where.c's outermost WhereLoop): the FROM-only WHERE
-	// conjuncts drive the rowid/index seek or the ORDER-BY-serving index
-	// walk, so the base rows enter the join nesting in the loop's own order
-	// (a full table scan keeps the scan path and its counter).
+	return e.execRealTableSelectFetch(s, tableEntry, dbCtx, colDefs, tree, feed)
+}
+
+// execRealTableSelectFetch dispatches the prepared real-table SELECT through
+// the JOIN base seek, rowid seek, index seek, and full-scan paths in SQLite's
+// short-circuit order.
+func (e *SelectEngine) execRealTableSelectFetch(s *sql.SelectStmt, tableEntry *schema.Entry, dbCtx *DatabaseContext, colDefs []sql.ColumnDef, tree *btree.BTree, feed *simpleAggFeed) *Result {
 	if len(s.Joins) > 0 {
 		jRows, jMaps, jHandled, jErr := e.joinBaseScanRows(s, tableEntry, dbCtx, colDefs, tree, feed)
 		if jErr != nil {
@@ -350,31 +353,15 @@ func (e *SelectEngine) execRealTableSelect(s *sql.SelectStmt) *Result {
 			return e.execSelectPostScan(s, jRows, jMaps, nil, colDefs)
 		}
 	}
-	// Point-lookup short circuit (src/where.c SEARCH rowid=?): a WHERE that
-	// pins the rowid to a literal reads the single candidate row by seek.
-	// The scan cursor opens below, AFTER the seek verdict: OpenCursor
-	// descends to the leftmost leaf, work a seek-resolved statement never
-	// needs (the seek opens and positions its own cursor).
 	if rows, rowMaps, handled := e.selectRowidSeekRows(s, tableEntry, colDefs, tree, feed); handled {
-		if feed != nil {
-			return e.finishSimpleAggFeed(s, feed, colDefs)
-		}
-		return e.execSelectPostScan(s, rows, rowMaps, nil, colDefs)
+		return e.finishRealTableSeekRows(s, rows, rowMaps, colDefs, feed)
 	}
-	// Index-seek short circuit (src/where.c SEARCH ... USING INDEX): a WHERE
-	// whose leading index columns are pinned by equality/range constants reads
-	// the candidates through the index b-tree (seek + forward iteration +
-	// rowid join) instead of scanning the table; the rows arrive in the
-	// index's key order, which is the order SQLite's index loop produces.
 	rows, rowMaps, handled, seekErr := e.selectIndexSeekRows(s, tableEntry, dbCtx, colDefs, tree, feed)
 	if seekErr != nil {
 		return &Result{Error: seekErr}
 	}
 	if handled {
-		if feed != nil {
-			return e.finishSimpleAggFeed(s, feed, colDefs)
-		}
-		return e.execSelectPostScan(s, rows, rowMaps, nil, colDefs)
+		return e.finishRealTableSeekRows(s, rows, rowMaps, colDefs, feed)
 	}
 	cursor, err := tree.OpenCursor()
 	if err != nil {
@@ -388,6 +375,15 @@ func (e *SelectEngine) execRealTableSelect(s *sql.SelectStmt) *Result {
 		return e.finishSimpleAggFeed(s, feed, colDefs)
 	}
 	return e.execSelectPostScan(s, allRows, allRowMaps, aggRows, colDefs)
+}
+
+// finishRealTableSeekRows completes a seek short circuit either by stepping
+// the simple aggregate feed or by running the normal post-scan projection.
+func (e *SelectEngine) finishRealTableSeekRows(s *sql.SelectStmt, rows [][]interface{}, rowMaps []RowMap, colDefs []sql.ColumnDef, feed *simpleAggFeed) *Result {
+	if feed != nil {
+		return e.finishSimpleAggFeed(s, feed, colDefs)
+	}
+	return e.execSelectPostScan(s, rows, rowMaps, nil, colDefs)
 }
 
 // execSelectPrevalidate runs the pre-scan validation for a real-table SELECT:
