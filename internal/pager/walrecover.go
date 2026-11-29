@@ -96,21 +96,8 @@ func (w *walWriter) walIndexRecoverRead() (*walRecoverParsed, error) {
 	if _, err := w.file.ReadAt(buf, 0); err != nil {
 		return nil, err
 	}
-	// The magic VALUE's low bit selects the checksum byte order; the value
-	// is stored big-endian, so the low byte is buf[3] (the old parse read
-	// the whole uint32 and masked &1 — the same bit).
-	bigEnd := buf[3]&1 != 0
-	szPage := binary.BigEndian.Uint32(buf[8:])
-	// An invalid magic or page size means the WAL contains no valid data:
-	// recovery finishes with an empty wal-index (wal.c "finished").
-	if binary.BigEndian.Uint32(buf[0:])&0xFFFFFFFE != WalMagic ||
-		szPage&(szPage-1) != 0 || szPage > 65536 || szPage < 512 {
-		return parsed, nil
-	}
-	// Verify the WAL header checksum; its value seeds the frame chain.
-	ck1, ck2 := WalChecksumBytes(bigEnd, buf[:WalHdrSize-8], 0, 0)
-	if ck1 != binary.BigEndian.Uint32(buf[24:]) ||
-		ck2 != binary.BigEndian.Uint32(buf[28:]) {
+	szPage, bigEnd, ck1, ck2, ok := walRecoverHeader(buf)
+	if !ok {
 		return parsed, nil
 	}
 	// Verify the WAL format version (wal.c: SQLITE_CANTOPEN on mismatch).
@@ -121,14 +108,40 @@ func (w *walWriter) walIndexRecoverRead() (*walRecoverParsed, error) {
 	parsed.bigEnd = bigEnd
 	parsed.salts = [2]uint32{binary.BigEndian.Uint32(buf[16:]), binary.BigEndian.Uint32(buf[20:])}
 	parsed.nCkpt = binary.BigEndian.Uint32(buf[12:])
+	walRecoverReadFrames(parsed, buf, nSize, szPage, bigEnd, ck1, ck2)
+	return parsed, nil
+}
+
+// walRecoverHeader validates the WAL header (magic, page size, checksum) and
+// returns the page size, checksum byte order and the header checksum pair that
+// seeds the frame chain. An invalid header means recovery found no valid data.
+func walRecoverHeader(buf []byte) (szPage uint32, bigEnd bool, ck1, ck2 uint32, ok bool) {
+	// The magic VALUE's low bit (stored big-endian at buf[3]) selects the
+	// checksum byte order.
+	bigEnd = buf[3]&1 != 0
+	szPage = binary.BigEndian.Uint32(buf[8:])
+	if binary.BigEndian.Uint32(buf[0:])&0xFFFFFFFE != WalMagic ||
+		szPage&(szPage-1) != 0 || szPage > 65536 || szPage < 512 {
+		return 0, false, 0, 0, false
+	}
+	ck1, ck2 = WalChecksumBytes(bigEnd, buf[:WalHdrSize-8], 0, 0)
+	if ck1 != binary.BigEndian.Uint32(buf[24:]) ||
+		ck2 != binary.BigEndian.Uint32(buf[28:]) {
+		return 0, false, 0, 0, false
+	}
+	return szPage, bigEnd, ck1, ck2, true
+}
+
+// walRecoverReadFrames walks the WAL frames, advancing the cumulative checksum
+// chain and collecting frame mappings and commit records. A frame whose salts
+// or checksum pair disagree with the chain ends the walk (walDecodeFrame).
+func walRecoverReadFrames(parsed *walRecoverParsed, buf []byte, nSize int64, szPage uint32, bigEnd bool, ck1, ck2 uint32) {
 	frameSize := int64(szPage) + WalFrameHdrSize
 	iLastFrame := (nSize - WalHdrSize) / frameSize
 	for iFrame := int64(1); iFrame <= iLastFrame; iFrame++ {
 		off := walFrameOffset(int(iFrame), szPage)
 		fh := buf[off : off+WalFrameHdrSize]
 		data := buf[off+WalFrameHdrSize : off+frameSize]
-		// walDecodeFrame: salts must match the WAL header and the
-		// cumulative checksum must equal the frame's stored pair.
 		ck1, ck2 = WalChecksumBytes(bigEnd, fh[:8], ck1, ck2)
 		ck1, ck2 = WalChecksumBytes(bigEnd, data, ck1, ck2)
 		if binary.BigEndian.Uint32(fh[8:]) != parsed.salts[0] ||
@@ -148,7 +161,6 @@ func (w *walWriter) walIndexRecoverRead() (*walRecoverParsed, error) {
 		}
 	}
 	parsed.endCksum = [2]uint32{ck1, ck2}
-	return parsed, nil
 }
 
 // walIndexRecoverApplyLocked applies the parsed recovery inside the
