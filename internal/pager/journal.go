@@ -194,41 +194,18 @@ func hotJournalProbe(p *Pager, jpath string) ([]JournalPage, JournalHeader, []by
 	if err != nil {
 		return nil, JournalHeader{}, nil, hotJournalAbsent // vanished between Stat and read
 	}
-	// C hasHotJournal: the database must be non-empty (nPage==0 makes the
-	// journal a remnant from a prior database — journal1.test 1.2 — or the
-	// rollback of the initial populate transaction) — DELETE it (the one
-	// not-hot shape C removes), no playback.
-	//
-	// The page count is C's pagerPagecount (pager.c), called from
-	// hasHotJournal while the pager is in the OPEN state: the DATABASE FILE
-	// size via xFileSize, ceil-divided by the page size — NEVER an in-memory
-	// page count. (pagerPagecount consults the wal-index first, but
-	// pagerSharedLock only reaches hasHotJournal for non-WAL pagers.) The
-	// pager's own numPages is wrong here: schema bootstrapping materializes
-	// page 1 in memory for an empty file (numPages==1), which classified a
-	// remnant journal beside a freshly-deleted database as HOT and the
-	// playback resurrected the old generation's schema over the empty file
-	// (pragma2-5.1 "table t1 already exists"; sharedA-1.1/1.2 malformed).
+	// C hasHotJournal: an empty database makes the journal a remnant from a
+	// prior generation — DELETE it, no playback.
 	if p.hotProbeDBPageCount() == 0 {
 		return nil, JournalHeader{}, nil, hotJournalDelete
 	}
-	// C hasHotJournal: the FIRST BYTE must be nonzero — a zeroed header
-	// (PERSIST mode's zeroJournalHdr writes 28 zero bytes at offset 0, or a
-	// header never patched by syncJournal) is NOT hot and the file is LEFT
-	// on disk (PERSIST reuses it for the next transaction).
+	// A zeroed header (PERSIST's zeroJournalHdr or an unpatched header) is NOT
+	// hot and the file is LEFT on disk for reuse.
 	if len(data) == 0 || data[0] == 0 {
 		return nil, JournalHeader{}, nil, hotJournalLeave
 	}
-	// pager_playback's super-journal gate (before readJournalHdr): a journal
-	// whose tail names an EXISTING super-journal belongs to an UNCOMMITTED
-	// multi-file transaction (roll back); a journal naming a MISSING one
-	// belongs to a committed transaction — no playback, journal deleted
-	// (pager1-4.4.x.7: "no master-journal file == no rollback"). A failed
-	// pointer parse (bad magic/checksum) falls through to the header rules.
-	if sjName, ok := SuperJournalPointerFromData(data); ok && sjName != "" {
-		if _, serr := os.Stat(sjName); serr != nil {
-			return nil, JournalHeader{}, nil, hotJournalDelete
-		}
+	if hotJournalSuperJournalStale(data) {
+		return nil, JournalHeader{}, nil, hotJournalDelete
 	}
 	if len(data) < 28 {
 		return nil, JournalHeader{}, nil, hotJournalDelete
@@ -237,71 +214,11 @@ func hotJournalProbe(p *Pager, jpath string) ([]JournalPage, JournalHeader, []by
 	if herr != nil {
 		return nil, JournalHeader{}, nil, hotJournalDelete
 	}
-	// readJournalHdr (pager.c:1626-1660): the sector- and page-size fields
-	// of the first header must be in range — powers of two, sector in
-	// [32, MAX_SECTOR_SIZE=0x10000], page size in [512, SQLITE_MAX_PAGE_SIZE].
-	// A ZERO page-size field is a pre-3.5.8 journal: the pager's own page
-	// size applies (pager1-31.1's compat contract). Out-of-range fields mean
-	// the writer crashed before the header synced: not hot.
-	sector := hdr.SectorSize
-	pageSize := hdr.PageSize
-	if pageSize == 0 {
-		pageSize = p.pageSize
-	}
-	if sector < 32 || sector > 0x10000 || sector&(sector-1) != 0 ||
-		pageSize < 512 || pageSize > 65536 || pageSize&(pageSize-1) != 0 {
+	sector, pageSize, ok := hotJournalSizeFields(hdr, p.pageSize)
+	if !ok {
 		return nil, JournalHeader{}, nil, hotJournalDelete
 	}
-	if pageSize != p.pageSize {
-		// C re-sizes the pager to the journal's page size mid-playback
-		// (sqlite3PagerSetPagesize in readJournalHdr). No rollback-journal
-		// fixture exercises a cross-size playback (the compat case is the
-		// zero field above, which equals the pager's size by definition);
-		// a size mismatch is a generation change — treat as stale.
-		return nil, JournalHeader{}, nil, hotJournalDelete
-	}
-	// Record walk (pager_playback + pager_playback_one_page): records start
-	// at the first JOURNAL_HDR_SZ-aligned offset — the sector-size field
-	// governs the header size, so 4.3.3's corrupted sector=32 moves the
-	// record window into the header padding where the zero pgno stops the
-	// walk. nRec caps the walk unless it is 0xffffffff ("rest of file is
-	// records", the no-sync fast path our writer emits).
-	hdrSize := int64(sector)
-	recSize := int64(pageSize) + 8
-	if hdrSize+recSize > int64(len(data)) {
-		// No complete record after the header: nothing to play back.
-		return nil, hdr, data, hotJournalHot
-	}
-	limit := (int64(len(data)) - hdrSize) / recSize
-	if hdr.RecordCount >= 0 && int64(hdr.RecordCount) < limit {
-		limit = int64(hdr.RecordCount)
-	}
-	pages := make([]JournalPage, 0, limit)
-	for off := hdrSize; off < hdrSize+limit*recSize; off += recSize {
-		rec := data[off : off+recSize]
-		pgno := binary.BigEndian.Uint32(rec[0:4])
-		if pgno == 0 {
-			// pager_playback_one_page: pgno 0 is garbage — SQLITE_DONE.
-			break
-		}
-		if pgno > p.numPages {
-			// Beyond the database size: skip (SQLITE_OK, keep walking).
-			continue
-		}
-		pageData := rec[4 : 4+pageSize]
-		cksum := binary.BigEndian.Uint32(rec[4+pageSize : 8+pageSize])
-		// The per-record checksum (pager_cksum seeded from cksumInit)
-		// mismatch STOPS the playback: records after a torn write are
-		// untrusted (pager1-4.5.4/4.5.5's corruption observability).
-		if JournalChecksum(hdr.CksumInit, pageData) != cksum {
-			break
-		}
-		pages = append(pages, JournalPage{
-			PageNumber: pgno,
-			Checksum:   cksum,
-			Data:       append([]byte(nil), pageData...),
-		})
-	}
+	pages := hotJournalRecordPages(p, data, hdr, sector, pageSize)
 	return pages, hdr, data, hotJournalHot
 }
 
