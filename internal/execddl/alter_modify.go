@@ -745,61 +745,19 @@ func cachedColumnDefsForAlter(cache map[string][]sql.ColumnDef, tableName string
 }
 
 func (e *DDLExecutor) execAlterTableAlter(s *sql.AlterTableStmt) *Result {
-	// ALTER TABLE ... ALTER COLUMN SET NOT NULL / DROP NOT NULL
 	if s.AlterColAction == "" {
 		return &Result{}
 	}
-	tableName := s.Table
-	// SQLite protects its internal tables ("table sqlite_schema may not be
-	// altered") and rejects ALTER COLUMN on a view ("cannot edit constraints
-	// of view").
-	if isProtectedSystemTable(tableName) {
-		displayName := tableName
-		if strings.EqualFold(displayName, "sqlite_schema") {
-			displayName = "sqlite_master"
-		}
-		return &Result{Error: fmt.Errorf("table %s may not be altered", displayName)}
+	tableEntry, tableCtx, res := e.alterTableAlterTarget(s.Table)
+	if res != nil {
+		return res
 	}
-	if _, _, vErr := e.ctx.FindView(tableName); vErr == nil {
-		return &Result{Error: fmt.Errorf("cannot edit constraints of view %q", tableName)}
-	}
-	tableEntry, tableCtx, err := e.ctx.FindTable(tableName)
-	if err != nil {
-		return &Result{Error: err}
-	}
-
-	// Use the cached column definitions (from the original CREATE) when
-	// available; a writable_schema edit may corrupt the stored SQL but the
-	// in-memory table definition stays valid. Only report malformed when the
-	// SQL is fundamentally broken AND no cached definition exists.
-	colDefs := e.ctx.ColCache()[tableEntry.Name]
-	if colDefs == nil {
-		colDefs = cachedColumnDefsForAlter(e.ctx.ColCache(), tableEntry.Name)
-	}
-	if colDefs == nil {
-		colDefs = e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL)
-	}
+	colDefs := e.alterColumnDefsForAlter(tableEntry)
 	malformed := isMalformedColumnDefs(colDefs, tableEntry.SQL) || isMalformedCreateTableSQL(tableEntry.SQL)
-	if malformed && s.AlterColAction != "DROP NOT NULL" {
-		return &Result{Error: fmt.Errorf("database disk image is malformed")}
+	if res := e.handleMalformedAlterColumn(s, tableEntry, tableCtx, malformed); res != nil {
+		return res
 	}
-	if malformed && s.AlterColAction == "DROP NOT NULL" {
-		if !strings.Contains(tableEntry.SQL, "(") {
-			return &Result{Error: fmt.Errorf("database disk image is malformed")}
-		}
-		updatedSQL := dropNotNullFromMalformedSQL(tableEntry.SQL, s.Column)
-		if updatedSQL != tableEntry.SQL {
-			tableEntry.SQL = updatedSQL
-			if res := e.commitAlterTableEntry(tableName, alterSchemaManager(e, tableCtx), tableEntry); res != nil {
-				return res
-			}
-			return &Result{}
-		}
-		return &Result{}
-	}
-
-	// Find and update the column.
-	found, alterErr := applyAlterColumnAction(e, tableName, tableEntry, colDefs, s.Column, s.AlterColAction)
+	found, alterErr := applyAlterColumnAction(e, s.Table, tableEntry, colDefs, s.Column, s.AlterColAction)
 	if alterErr != nil {
 		return &Result{Error: alterErr}
 	}
@@ -807,23 +765,80 @@ func (e *DDLExecutor) execAlterTableAlter(s *sql.AlterTableStmt) *Result {
 		return &Result{Error: fmt.Errorf("no such column: %s", s.Column)}
 	}
 	e.ctx.ColCache()[tableEntry.Name] = colDefs
+	if res := e.commitAlterColumnSQL(s, tableEntry, tableCtx, colDefs); res != nil {
+		return res
+	}
+	return &Result{}
+}
 
-	// Rebuild the CREATE TABLE SQL with updated column definitions,
-	// filtering out dropped columns.
-	sqlColDefs := visibleColDefs(colDefs)
-	updateSQL := rebuildCreateTableSQL(tableEntry.SQL, sqlColDefs)
+// alterTableAlterTarget validates the ALTER COLUMN target and returns its
+// schema entry and database context. It returns a non-nil Result for every
+// validation or lookup failure.
+func (e *DDLExecutor) alterTableAlterTarget(tableName string) (*schema.Entry, *DatabaseContext, *Result) {
+	if isProtectedSystemTable(tableName) {
+		displayName := tableName
+		if strings.EqualFold(displayName, "sqlite_schema") {
+			displayName = "sqlite_master"
+		}
+		return nil, nil, &Result{Error: fmt.Errorf("table %s may not be altered", displayName)}
+	}
+	if _, _, vErr := e.ctx.FindView(tableName); vErr == nil {
+		return nil, nil, &Result{Error: fmt.Errorf("cannot edit constraints of view %q", tableName)}
+	}
+	tableEntry, tableCtx, err := e.ctx.FindTable(tableName)
+	if err != nil {
+		return nil, nil, &Result{Error: err}
+	}
+	return tableEntry, tableCtx, nil
+}
+
+// alterColumnDefsForAlter prefers the cached definition from the original
+// CREATE; a writable_schema edit may corrupt the stored SQL while the cached
+// definition remains valid.
+func (e *DDLExecutor) alterColumnDefsForAlter(tableEntry *schema.Entry) []sql.ColumnDef {
+	colDefs := e.ctx.ColCache()[tableEntry.Name]
+	if colDefs == nil {
+		colDefs = cachedColumnDefsForAlter(e.ctx.ColCache(), tableEntry.Name)
+	}
+	if colDefs == nil {
+		colDefs = e.ctx.ParseColumnDefs(tableEntry.Name, tableEntry.SQL)
+	}
+	return colDefs
+}
+
+// handleMalformedAlterColumn reports malformed-schema errors and handles the
+// DROP NOT NULL repair that can still operate on malformed CREATE TABLE SQL.
+// It returns nil when the normal column action should proceed.
+func (e *DDLExecutor) handleMalformedAlterColumn(s *sql.AlterTableStmt, tableEntry *schema.Entry, tableCtx *DatabaseContext, malformed bool) *Result {
+	if !malformed {
+		return nil
+	}
+	if s.AlterColAction != "DROP NOT NULL" {
+		return &Result{Error: fmt.Errorf("database disk image is malformed")}
+	}
+	if !strings.Contains(tableEntry.SQL, "(") {
+		return &Result{Error: fmt.Errorf("database disk image is malformed")}
+	}
+	updatedSQL := dropNotNullFromMalformedSQL(tableEntry.SQL, s.Column)
+	if updatedSQL == tableEntry.SQL {
+		return &Result{}
+	}
+	tableEntry.SQL = updatedSQL
+	return e.commitAlterTableEntry(s.Table, alterSchemaManager(e, tableCtx), tableEntry)
+}
+
+// commitAlterColumnSQL rebuilds the CREATE TABLE SQL after a column action
+// and commits it when the rewrite changed the stored statement.
+func (e *DDLExecutor) commitAlterColumnSQL(s *sql.AlterTableStmt, tableEntry *schema.Entry, tableCtx *DatabaseContext, colDefs []sql.ColumnDef) *Result {
+	updateSQL := rebuildCreateTableSQL(tableEntry.SQL, visibleColDefs(colDefs))
 	if action := alterNotNullConflictAction(s.RawSQL); action != "" && s.AlterColAction == "SET NOT NULL" {
 		updateSQL = strings.Replace(updateSQL, " NOT NULL", " NOT NULL ON CONFLICT "+action, 1)
 	}
-	if updateSQL != "" {
-		tableEntry.SQL = updateSQL
-		schemaMgr := alterSchemaManager(e, tableCtx)
-		if res := e.commitAlterTableEntry(tableName, schemaMgr, tableEntry); res != nil {
-			return res
-		}
+	if updateSQL == "" {
+		return nil
 	}
-
-	return &Result{}
+	tableEntry.SQL = updateSQL
+	return e.commitAlterTableEntry(s.Table, alterSchemaManager(e, tableCtx), tableEntry)
 }
 
 // alterNotNullConflictAction extracts optional ON CONFLICT action from SET NOT NULL.
