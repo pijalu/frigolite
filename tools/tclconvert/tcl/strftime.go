@@ -25,6 +25,71 @@ func commandStrftime(i *Interp, rawWords []rawWord, args []string, localVars map
 	return nil
 }
 
+// strftimeLiterals are conversions rendered verbatim on UTC time.
+var strftimeLiterals = map[byte]string{
+	'%': "%", 'n': "\n", 't': "\t", 'z': "+0000", 'Z': "GMT",
+}
+
+// strftimeLayouts are conversions rendered through a Go time layout.
+var strftimeLayouts = map[byte]string{
+	'a': "Mon", 'A': "Monday", 'b': "Jan", 'h': "Jan", 'B': "January",
+	'c': "Mon Jan  2 15:04:05 2006", 'D': "01/02/06", 'F': "2006-01-02",
+	'r': "03:04:05 PM", 'R': "15:04", 'T': "15:04:05", 'x': "01/02/06",
+	'X': "15:04:05",
+}
+
+// strftimeNumeric is one numeric strftime conversion and its format.
+type strftimeNumeric struct {
+	format string
+	value  func(time.Time) int
+}
+
+// strftimeNumbers are the numeric conversions used by the corpus.
+var strftimeNumbers = map[byte]strftimeNumeric{
+	'C': {"%02d", func(t time.Time) int { return t.Year() / 100 }},
+	'd': {"%02d", func(t time.Time) int { return t.Day() }},
+	'e': {"%2d", func(t time.Time) int { return t.Day() }},
+	'G': {"%04d", func(t time.Time) int { y, _ := t.ISOWeek(); return y }},
+	'g': {"%02d", func(t time.Time) int { y, _ := t.ISOWeek(); return y % 100 }},
+	'H': {"%02d", func(t time.Time) int { return t.Hour() }},
+	'I': {"%02d", strftimeHour12},
+	'j': {"%03d", func(t time.Time) int { return t.YearDay() }},
+	'k': {"%2d", func(t time.Time) int { return t.Hour() }},
+	'l': {"%2d", strftimeHour12},
+	'm': {"%02d", func(t time.Time) int { return int(t.Month()) }},
+	'M': {"%02d", func(t time.Time) int { return t.Minute() }},
+	's': {"%d", func(t time.Time) int { return int(t.Unix()) }},
+	'S': {"%02d", func(t time.Time) int { return t.Second() }},
+	'u': {"%d", strftimeWeekday1},
+	'U': {"%02d", func(t time.Time) int { return (t.YearDay() + 6 - int(t.Weekday())) / 7 }},
+	'V': {"%02d", func(t time.Time) int { _, w := t.ISOWeek(); return w }},
+	'w': {"%d", func(t time.Time) int { return int(t.Weekday()) }},
+	'W': {"%02d", func(t time.Time) int {
+		wd := (int(t.Weekday()) + 6) % 7
+		return (t.YearDay() + 6 - wd) / 7
+	}},
+	'y': {"%02d", func(t time.Time) int { return t.Year() % 100 }},
+	'Y': {"%d", func(t time.Time) int { return t.Year() }},
+}
+
+// strftimeHour12 renders midnight and noon as 12, as C's %I/%l do.
+func strftimeHour12(t time.Time) int {
+	h := t.Hour() % 12
+	if h == 0 {
+		return 12
+	}
+	return h
+}
+
+// strftimeWeekday1 renders Sunday as 7, as C's %u does.
+func strftimeWeekday1(t time.Time) int {
+	wd := int(t.Weekday())
+	if wd == 0 {
+		return 7
+	}
+	return wd
+}
+
 // cStrftime renders the strftime() conversions the corpus uses, following
 // POSIX/C-library semantics on a UTC broken-down time. Unknown conversions are
 // copied through verbatim, as glibc does.
@@ -36,115 +101,46 @@ func cStrftime(format string, t time.Time) string {
 			continue
 		}
 		pos++
-		switch format[pos] {
-		case '%':
-			b.WriteByte('%')
-		case 'a':
-			b.WriteString(t.Format("Mon"))
-		case 'A':
-			b.WriteString(t.Format("Monday"))
-		case 'b', 'h':
-			b.WriteString(t.Format("Jan"))
-		case 'B':
-			b.WriteString(t.Format("January"))
-		case 'c':
-			b.WriteString(t.Format("Mon Jan  2 15:04:05 2006"))
-		case 'C':
-			fmt.Fprintf(&b, "%02d", t.Year()/100)
-		case 'd':
-			fmt.Fprintf(&b, "%02d", t.Day())
-		case 'D':
-			b.WriteString(t.Format("01/02/06"))
-		case 'e':
-			fmt.Fprintf(&b, "%2d", t.Day())
-		case 'F':
-			b.WriteString(t.Format("2006-01-02"))
-		case 'G':
-			y, _ := t.ISOWeek()
-			fmt.Fprintf(&b, "%04d", y)
-		case 'g':
-			y, _ := t.ISOWeek()
-			fmt.Fprintf(&b, "%02d", y%100)
-		case 'H':
-			fmt.Fprintf(&b, "%02d", t.Hour())
-		case 'I':
-			h := t.Hour() % 12
-			if h == 0 {
-				h = 12
-			}
-			fmt.Fprintf(&b, "%02d", h)
-		case 'j':
-			fmt.Fprintf(&b, "%03d", t.YearDay())
-		case 'k':
-			fmt.Fprintf(&b, "%2d", t.Hour())
-		case 'l':
-			h := t.Hour() % 12
-			if h == 0 {
-				h = 12
-			}
-			fmt.Fprintf(&b, "%2d", h)
-		case 'm':
-			fmt.Fprintf(&b, "%02d", int(t.Month()))
-		case 'M':
-			fmt.Fprintf(&b, "%02d", t.Minute())
-		case 'n':
-			b.WriteByte('\n')
-		case 'p':
-			if t.Hour() < 12 {
-				b.WriteString("AM")
-			} else {
-				b.WriteString("PM")
-			}
-		case 'P':
-			if t.Hour() < 12 {
-				b.WriteString("am")
-			} else {
-				b.WriteString("pm")
-			}
-		case 'r':
-			b.WriteString(t.Format("03:04:05 PM"))
-		case 'R':
-			b.WriteString(t.Format("15:04"))
-		case 's':
-			fmt.Fprintf(&b, "%d", t.Unix())
-		case 'S':
-			fmt.Fprintf(&b, "%02d", t.Second())
-		case 't':
-			b.WriteByte('\t')
-		case 'T':
-			b.WriteString(t.Format("15:04:05"))
-		case 'u':
-			wd := int(t.Weekday())
-			if wd == 0 {
-				wd = 7
-			}
-			fmt.Fprintf(&b, "%d", wd)
-		case 'U':
-			fmt.Fprintf(&b, "%02d", (t.YearDay()+6-int(t.Weekday()))/7)
-		case 'V':
-			_, w := t.ISOWeek()
-			fmt.Fprintf(&b, "%02d", w)
-		case 'w':
-			fmt.Fprintf(&b, "%d", int(t.Weekday()))
-		case 'W':
-			wd := (int(t.Weekday()) + 6) % 7
-			fmt.Fprintf(&b, "%02d", (t.YearDay()+6-wd)/7)
-		case 'x':
-			b.WriteString(t.Format("01/02/06"))
-		case 'X':
-			b.WriteString(t.Format("15:04:05"))
-		case 'y':
-			fmt.Fprintf(&b, "%02d", t.Year()%100)
-		case 'Y':
-			fmt.Fprintf(&b, "%d", t.Year())
-		case 'z':
-			b.WriteString("+0000")
-		case 'Z':
-			b.WriteString("GMT")
-		default:
-			b.WriteByte('%')
-			b.WriteByte(format[pos])
-		}
+		writeStrftimeConversion(&b, format[pos], t)
 	}
 	return b.String()
+}
+
+// writeStrftimeConversion renders one conversion code.
+func writeStrftimeConversion(b *strings.Builder, code byte, t time.Time) {
+	if literal, ok := strftimeLiterals[code]; ok {
+		b.WriteString(literal)
+		return
+	}
+	if layout, ok := strftimeLayouts[code]; ok {
+		b.WriteString(t.Format(layout))
+		return
+	}
+	if numeric, ok := strftimeNumbers[code]; ok {
+		fmt.Fprintf(b, numeric.format, numeric.value(t))
+		return
+	}
+	switch code {
+	case 'p':
+		b.WriteString(strftimeMeridiem(t, false))
+	case 'P':
+		b.WriteString(strftimeMeridiem(t, true))
+	default:
+		b.WriteByte('%')
+		b.WriteByte(code)
+	}
+}
+
+// strftimeMeridiem renders AM/PM, optionally lowercased for %P.
+func strftimeMeridiem(t time.Time, lower bool) string {
+	if t.Hour() >= 12 {
+		if lower {
+			return "pm"
+		}
+		return "PM"
+	}
+	if lower {
+		return "am"
+	}
+	return "AM"
 }

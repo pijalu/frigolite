@@ -131,4 +131,3 @@ gocyclo	22	tcl	(*Interp).callProc	./tools/tclconvert/tcl/interp.go
 gocyclo	16	tcl	(*Interp).cmdSet	./tools/tclconvert/tcl/interp.go
 gocyclo	16	tcl	(*Interp).emitRuntimeLoop	./tools/tclconvert/tcl/interp.go
 gocyclo	24	tcl	(*Interp).runtimeListValues	./tools/tclconvert/tcl/interp.go
-gocyclo	49	tcl	cStrftime	./tools/tclconvert/tcl/strftime.go
