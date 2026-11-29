@@ -53,26 +53,40 @@ func (e *DMLExecutor) execDelete(s *sql.DeleteStmt) *Result {
 	return res
 }
 
-// execDeleteInner is execDelete's statement pipeline (the echo write-through
-// wrapper above re-routes its errors).
-func (e *DMLExecutor) execDeleteInner(s *sql.DeleteStmt) *Result {
+// prepareDeleteVTab handles echo re-routing, unsafe vtable rejection, and
+// virtual-table DELETEs. handled=true means the statement is complete.
+func (e *DMLExecutor) prepareDeleteVTab(s *sql.DeleteStmt) (*Result, bool) {
 	// Echo virtual tables write through to their source table.
 	if srcName, ok := e.ctx.EchoVTabSource(s.Table); ok {
 		s.Table = srcName
 	}
 	if res := e.rejectUnsafeVTabUse(s.Table); res != nil {
-		return res
+		return res, true
 	}
 	if res, handled := e.execVTabDelete(s); handled {
+		return res, true
+	}
+	return nil, false
+}
+
+// deleteAuthDBName resolves the schema name used by the DELETE authorizer.
+func (e *DMLExecutor) deleteAuthDBName(table string) string {
+	authDBName := ""
+	if _, ctx2, ferr := e.ctx.FindTable(table); ferr == nil && ctx2 != nil {
+		authDBName = ctx2.Name
+	}
+	return authDBName
+}
+
+// execDeleteInner is execDelete's statement pipeline (the echo write-through
+// wrapper above re-routes its errors).
+func (e *DMLExecutor) execDeleteInner(s *sql.DeleteStmt) *Result {
+	if res, handled := e.prepareDeleteVTab(s); handled {
 		return res
 	}
 	// delete.c:393: SQLITE_DELETE with arg3 = the target's schema name
 	// (C's db->aDb[iDb].zDbSName); the table lookup precedes the auth.
-	authDBName := ""
-	if _, ctx2, ferr := e.ctx.FindTable(s.Table); ferr == nil && ctx2 != nil {
-		authDBName = ctx2.Name
-	}
-	if err := e.ctx.Authorize(auth.ActionDelete, s.Table, "", authDBName, ""); err != nil {
+	if err := e.ctx.Authorize(auth.ActionDelete, s.Table, "", e.deleteAuthDBName(s.Table), ""); err != nil {
 		return &Result{Error: err}
 	}
 	tableEntry, dbCtx, colDefs, res, prevDMLCtx := e.deleteTableContext(s)
@@ -97,39 +111,9 @@ func (e *DMLExecutor) execDeleteInner(s *sql.DeleteStmt) *Result {
 		defer e.ctx.ResetAutoIncSeq()
 	}
 
-	// Collect the rows that match the WHERE clause (needed for trigger firing
-	// and RETURNING) before deleting them. Set the current scan table so
-	// table-qualified column references ("t6.x") resolve to the row map.
-	prevScan := e.ctx.CurrentScanTable()
-	e.ctx.SetCurrentScanTable(tableEntry.Name)
-	// Rowid-pinned single-row fast path ("DELETE FROM t WHERE id=?"): one
-	// seek, one delete on the point path's cached write wrapper. Only the
-	// exact plain point shape; anything else builds the statement's own tree
-	// and runs the generic pipeline below.
-	if res, handled := e.execPointDelete(s, tableEntry, dbCtx, colDefs); handled {
-		e.ctx.SetCurrentScanTable(prevScan)
+	deletedRows, tree, res, handled := e.deleteRowsForStatement(s, tableEntry, dbCtx, colDefs)
+	if handled || res != nil {
 		return res
-	}
-	tree := e.ctx.TableBTreePg(dbCtx.Pager, tableEntry.Name, tableEntry.RootPage, !tableIsWithoutRowid(tableEntry.SQL))
-	deletedRows, derr := e.collectDeleteRows(tree, s, tableEntry, colDefs)
-	e.ctx.SetCurrentScanTable(prevScan)
-	if derr != nil {
-		return &Result{Error: derr}
-	}
-	// Deleting a row from an FTS table's %_content shadow table corrupts the
-	// full-text index: a later read of that document fails with "database
-	// disk image is malformed" (fts3cov 16.2; fts3.c fts3Column reads the
-	// content row for every output column). Record the deleted docids.
-	e.recordDeletedContentDocs(tableEntry, deletedRows)
-
-	// Apply DELETE ... ORDER BY ... LIMIT (a SQLite extension): sort the
-	// matching rows by the ORDER BY expressions, then keep only the LIMIT
-	// window. Without ORDER BY the rows are processed in rowid order; LIMIT
-	// alone applies to that natural order.
-	var lerr *Result
-	deletedRows, lerr = e.applyDeleteOrderLimit(s, deletedRows)
-	if lerr != nil {
-		return lerr
 	}
 	// The ORDER BY only selects WHICH rows fall within the LIMIT; the rows
 	// are then deleted in rowid order (SQLite R-07548-13422: "the order in
@@ -152,6 +136,41 @@ func (e *DMLExecutor) execDeleteInner(s *sql.DeleteStmt) *Result {
 	// RETURNING path: process one row at a time so RETURNING subqueries
 	// observe the table with the current row already removed.
 	return e.execDeleteReturning(s, tableEntry, tree, colDefs, deletedRows)
+}
+
+// deleteRowsForStatement selects the DELETE target rows and builds the tree
+// used by the bulk and RETURNING paths. The point-delete fast path reports
+// handled=true with its own result and no tree.
+func (e *DMLExecutor) deleteRowsForStatement(s *sql.DeleteStmt, tableEntry *schema.Entry, dbCtx *DatabaseContext, colDefs []sql.ColumnDef) ([]*dmlRow, *btree.BTree, *Result, bool) {
+	// Collect the rows that match the WHERE clause (needed for trigger firing
+	// and RETURNING) before deleting them. Set the current scan table so
+	// table-qualified column references ("t6.x") resolve to the row map.
+	prevScan := e.ctx.CurrentScanTable()
+	e.ctx.SetCurrentScanTable(tableEntry.Name)
+	// Rowid-pinned single-row fast path ("DELETE FROM t WHERE id=?"): one
+	// seek, one delete on the point path's cached write wrapper. Only the
+	// exact plain point shape; anything else builds the statement's own tree
+	// and runs the generic pipeline below.
+	if res, handled := e.execPointDelete(s, tableEntry, dbCtx, colDefs); handled {
+		e.ctx.SetCurrentScanTable(prevScan)
+		return nil, nil, res, true
+	}
+	tree := e.ctx.TableBTreePg(dbCtx.Pager, tableEntry.Name, tableEntry.RootPage, !tableIsWithoutRowid(tableEntry.SQL))
+	deletedRows, derr := e.collectDeleteRows(tree, s, tableEntry, colDefs)
+	e.ctx.SetCurrentScanTable(prevScan)
+	if derr != nil {
+		return nil, nil, &Result{Error: derr}, false
+	}
+	// Deleting a row from an FTS table's %_content shadow table corrupts the
+	// full-text index; record the deleted docids (fts3cov 16.2).
+	e.recordDeletedContentDocs(tableEntry, deletedRows)
+	// Apply DELETE ... ORDER BY ... LIMIT: sort by the ORDER BY expressions,
+	// keep the LIMIT window, then re-sort by rowid for trigger logging.
+	deletedRows, lerr := e.applyDeleteOrderLimit(s, deletedRows)
+	if lerr != nil {
+		return nil, nil, lerr, false
+	}
+	return deletedRows, tree, nil, false
 }
 
 // recordDeletedContentDocs records the docids of a user-issued DELETE from an
