@@ -54,6 +54,13 @@
 > `ci.yml` (`CI/CD Long`) holds only split race/coverage jobs; a `workflow_run`
 > watcher re-runs failed jobs within a bounded attempt cap and the long gate
 > waits on the matching fast run. No gate, baseline or leaf was relaxed.
+> Workflow now pins long jobs to `ubuntu-22.04`, caps both 48-way matrices
+> at `max-parallel: 8`, and delays bounded retries by 180s. Push run
+> `46167996873` retained 47/48 race and 47/48 coverage shards green through
+> nine attempts; every failure was an external `runner has received a shutdown
+> signal` (exit 143) on shard 35. Dispatch run `46199656488` also invoked the
+> optional 62m profile job and lost shard 35 plus profile to the same kills.
+> A fresh push run follows; no threshold, leaf or gate changed.
 
 ## Goal
 

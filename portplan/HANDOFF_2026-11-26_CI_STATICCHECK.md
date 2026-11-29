@@ -530,3 +530,23 @@ shards, all five CLI builds and compat — passes. Local verify command and
 SOLID are green. No further code change can prevent a service-side runner
 shutdown; a green full run needs stable runner infrastructure (or a
 self-hosted runner).
+
+## Run `46167996873` — 22.04 pool + capped matrices + retry cooldown
+
+The workflow change moved `native-race`, `harness-race`, `coverage-shards`,
+`coverage-merge`, `fast-gates-check` and `ci-gates` to `ubuntu-22.04`, capped
+both 48-way matrices at `max-parallel: 8`, and added `sleep 180` before the
+bounded `rerun-failed-jobs` POST in `auto-retry.yml` (cap 12 attempts and
+`actions: write` unchanged). Local verify command printed `PASS`; YAML parsed;
+the diff touched only those two workflow files. The push run started at
+16:58:51Z with labels confirmed `ubuntu-22.04` and 8 jobs per matrix
+in_progress. Attempts 1-7 each retained 47/48 race + 47/48 coverage shards
+green; the only failures were Shard 35 in both matrices. Raw job logs show
+`The runner has received a shutdown signal` / exit 143 on every failure,
+including a race death before any shard output and coverage deaths between
+~45s and ~46m. No leaf, timeout, threshold, baseline or gate changed. A
+correctly configured local `-race` replay of shard 35 (`FRIGOLITE_SHARD_INDEX=35
+FRIGOLITE_SHARD_COUNT=48`, 30m timeout) completed in 131s with only the
+expected baseline leaves. The automatic watcher fired within seconds of each
+completion and advanced the run attempt; several reruns then sat queued for
+30-50m before starting. The bounded retry sequence is still in progress.
