@@ -279,66 +279,101 @@ type stmtCollectShape struct {
 // prepare_stmt/stmt_finalize steps use.
 func (i *Interp) stmtCollectWhileShape(cond, body rawWord, localVars map[string]string) (stmtCollectShape, bool) {
 	condText := cond.Text
-	if !strings.Contains(condText, `"SQLITE_ROW"==[sqlite3_step`) &&
-		!strings.Contains(condText, `"SQLITE_ROW" == [sqlite3_step`) {
+	if !isStmtCollectCondition(condText) {
 		return stmtCollectShape{}, false
-	}
-	resolveHandle := func(raw string) (string, bool) {
-		name := strings.TrimPrefix(raw, "$")
-		if name == raw {
-			return "", false
-		}
-		val, ok := i.getVar(name, localVars)
-		if !ok || val == "" || strings.HasPrefix(val, "$") {
-			return "", false
-		}
-		return val, true
 	}
 	cmds := parseCommands(body.Text)
 	if len(cmds) == 0 {
 		return stmtCollectShape{}, false
 	}
-	handle := ""
-	column := -1
-	listVar := ""
+	shape, ok := i.stmtCollectBodyShape(cmds, localVars)
+	if !ok {
+		return stmtCollectShape{}, false
+	}
+	handle, ok := i.stmtCollectConditionHandle(condText, localVars)
+	if !ok || handle != shape.handle {
+		return stmtCollectShape{}, false
+	}
+	return shape, true
+}
+
+// isStmtCollectCondition recognizes the C-API step loop condition.
+func isStmtCollectCondition(condText string) bool {
+	return strings.Contains(condText, `"SQLITE_ROW"==[sqlite3_step`) ||
+		strings.Contains(condText, `"SQLITE_ROW" == [sqlite3_step`)
+}
+
+// resolveStmtCollectHandle resolves a raw `$STMT` word to its prepare handle.
+func (i *Interp) resolveStmtCollectHandle(raw string, localVars map[string]string) (string, bool) {
+	name := strings.TrimPrefix(raw, "$")
+	if name == raw {
+		return "", false
+	}
+	val, ok := i.getVar(name, localVars)
+	if !ok || val == "" || strings.HasPrefix(val, "$") {
+		return "", false
+	}
+	return val, true
+}
+
+// stmtCollectBodyShape extracts the handle, column and list variable from the
+// loop body's lappend commands.
+func (i *Interp) stmtCollectBodyShape(cmds [][]rawWord, localVars map[string]string) (stmtCollectShape, bool) {
+	var shape stmtCollectShape
+	shape.column = -1
 	for _, cmd := range cmds {
-		if len(cmd) != 3 || cmd[0].Text != "lappend" {
-			return stmtCollectShape{}, false
-		}
-		if listVar == "" {
-			listVar = strings.TrimPrefix(cmd[1].Text, "$")
-		} else if strings.TrimPrefix(cmd[1].Text, "$") != listVar {
-			return stmtCollectShape{}, false
-		}
-		inner := strings.TrimSpace(cmd[2].Text)
-		if !strings.HasPrefix(inner, "[sqlite3_column_text ") || !strings.HasSuffix(inner, "]") {
-			return stmtCollectShape{}, false
-		}
-		fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(inner, "[sqlite3_column_text "), "]"))
-		if len(fields) != 2 {
-			return stmtCollectShape{}, false
-		}
-		h, ok := resolveHandle(fields[0])
+		listVar, handle, col, ok := i.parseStmtCollectLappend(cmd, localVars)
 		if !ok {
 			return stmtCollectShape{}, false
 		}
-		if handle == "" {
-			handle = h
-		} else if h != handle {
+		if shape.listVar == "" {
+			shape.listVar = listVar
+		} else if listVar != shape.listVar {
 			return stmtCollectShape{}, false
 		}
-		col, err := strconv.Atoi(strings.TrimSpace(fields[1]))
-		if err != nil {
+		if shape.handle == "" {
+			shape.handle = handle
+		} else if handle != shape.handle {
 			return stmtCollectShape{}, false
 		}
-		if column >= 0 && col != column {
+		if shape.column >= 0 && col != shape.column {
 			return stmtCollectShape{}, false
 		}
-		column = col
+		shape.column = col
 	}
-	// The condition's step handle must agree with the body's. Slice the
-	// bracketed command out of the condition (`...==[sqlite3_step $STMT] ...`):
-	// word 0 is the command name, word 1 the `$STMT` handle.
+	return shape, true
+}
+
+// parseStmtCollectLappend extracts one body lappend command's parts.
+func (i *Interp) parseStmtCollectLappend(cmd []rawWord, localVars map[string]string) (string, string, int, bool) {
+	if len(cmd) != 3 || cmd[0].Text != "lappend" {
+		return "", "", 0, false
+	}
+	listVar := strings.TrimPrefix(cmd[1].Text, "$")
+	inner := strings.TrimSpace(cmd[2].Text)
+	if !strings.HasPrefix(inner, "[sqlite3_column_text ") || !strings.HasSuffix(inner, "]") {
+		return "", "", 0, false
+	}
+	fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(inner, "[sqlite3_column_text "), "]"))
+	if len(fields) != 2 {
+		return "", "", 0, false
+	}
+	handle, ok := i.resolveStmtCollectHandle(fields[0], localVars)
+	if !ok {
+		return "", "", 0, false
+	}
+	col, err := strconv.Atoi(strings.TrimSpace(fields[1]))
+	if err != nil {
+		return "", "", 0, false
+	}
+	return listVar, handle, col, true
+}
+
+// stmtCollectConditionHandle extracts the step handle from the loop condition.
+func (i *Interp) stmtCollectConditionHandle(condText string, localVars map[string]string) (string, bool) {
+	// Slice the bracketed command out of the condition
+	// (`...==[sqlite3_step $STMT] ...`): word 0 is the command name, word 1 the
+	// `$STMT` handle.
 	stepIdx := strings.Index(condText, "[sqlite3_step")
 	rest := condText[stepIdx+1:]
 	if end := strings.Index(rest, "]"); end >= 0 {
@@ -346,12 +381,9 @@ func (i *Interp) stmtCollectWhileShape(cond, body rawWord, localVars map[string]
 	}
 	fields := strings.Fields(rest)
 	if len(fields) != 2 {
-		return stmtCollectShape{}, false
+		return "", false
 	}
-	if h, ok := resolveHandle(fields[1]); !ok || h != handle {
-		return stmtCollectShape{}, false
-	}
-	return stmtCollectShape{handle: handle, column: column, listVar: listVar}, true
+	return i.resolveStmtCollectHandle(fields[1], localVars)
 }
 
 // notifyScriptProcs collects the user procedures an unlock-notify callback
