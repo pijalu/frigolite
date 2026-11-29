@@ -228,12 +228,9 @@ func (t *BTree) indexBalanceRoom(plan *indexBalanceParentPlan) bool {
 	if plan.trailing >= oldCount || plan.insertAt > oldCount {
 		return false
 	}
-	removed := make(map[int]bool, len(plan.remove))
-	for _, idx := range plan.remove {
-		if idx < 0 || idx >= oldCount || removed[idx] || idx == plan.trailing {
-			return false
-		}
-		removed[idx] = true
+	removed, ok := indexBalanceRemoveSet(plan, oldCount)
+	if !ok {
+		return false
 	}
 	cellBytes := 0
 	for i := 0; i < oldCount; i++ {
@@ -252,6 +249,20 @@ func (t *BTree) indexBalanceRoom(plan *indexBalanceParentPlan) bool {
 	finalCount := oldCount - len(removed) + len(plan.boundaries)
 	ptrEnd := plan.ptrBase + finalCount*2 + 2
 	return int(t.usableSize)-cellBytes-ptrEnd >= 0
+}
+
+// indexBalanceRemoveSet validates the parent's removal indices: each must be
+// in range, unique and distinct from the trailing cell (whose right pointer is
+// rewritten instead of being removed).
+func indexBalanceRemoveSet(plan *indexBalanceParentPlan, oldCount int) (map[int]bool, bool) {
+	removed := make(map[int]bool, len(plan.remove))
+	for _, idx := range plan.remove {
+		if idx < 0 || idx >= oldCount || removed[idx] || idx == plan.trailing {
+			return nil, false
+		}
+		removed[idx] = true
+	}
+	return removed, true
 }
 
 // prepareIndexBalanceParent encodes every new boundary cell before any child
