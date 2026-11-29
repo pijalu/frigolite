@@ -184,7 +184,7 @@ func (ev *Evaluator) evalBetween(v *sql.Between, row Row) (interface{}, error) {
 // (expr.c's TK_BETWEEN case): `x >= low AND x <= high`. Each comparison is
 // NULL when either side is NULL, and the AND is Kleene — FALSE dominates
 // NULL, so a provably-false side makes the whole BETWEEN false even when the
-// other bound is NULL (`'' BETWEEN NULL AND 1` is false, not NULL; the
+// other bound is NULL (`” BETWEEN NULL AND 1` is false, not NULL; the
 // indexexpr2 8.x oracle probes). NOT BETWEEN negates the Kleene result.
 func (ev *Evaluator) evalBetweenScalar(v *sql.Between, operand, low, high interface{}) interface{} {
 	var cmpLow, cmpHigh interface{}
@@ -507,54 +507,117 @@ func exprConstantForFactoring(ev *Evaluator, args []sql.Expr) bool {
 
 // exprNodeConstantForFactoring is exprConstantForFactoring over one node.
 func exprNodeConstantForFactoring(ev *Evaluator, expr sql.Expr) bool {
-	switch v := expr.(type) {
-	case nil:
+	if expr == nil {
 		return true
+	}
+	if exprIsFactoringLiteral(expr) {
+		return true
+	}
+	if operand, ok := exprUnaryFactoringOperand(expr); ok {
+		return exprNodeConstantForFactoring(ev, operand)
+	}
+	if left, right, ok := exprBinaryFactoringOperands(expr); ok {
+		return exprNodeConstantForFactoring(ev, left) && exprNodeConstantForFactoring(ev, right)
+	}
+	if operand, low, high, ok := exprBetweenFactoringOperands(expr); ok {
+		return exprNodeConstantForFactoring(ev, operand) &&
+			exprNodeConstantForFactoring(ev, low) && exprNodeConstantForFactoring(ev, high)
+	}
+	if values, ok := exprFactoringRowValues(expr); ok {
+		return exprRowValueConstantForFactoring(ev, values)
+	}
+	call, ok := expr.(*sql.FuncCall)
+	return ok && exprFuncCallConstantForFactoring(ev, call)
+}
+
+// exprIsFactoringLiteral reports the literal leaf forms accepted by
+// sqlite3ExprIsConstant: numbers, strings, NULL and blobs.
+func exprIsFactoringLiteral(expr sql.Expr) bool {
+	switch expr.(type) {
 	case *sql.NumericLit, *sql.StringLit, *sql.NullLit, *sql.BlobLit:
 		return true
-	case *sql.ParenExpr:
-		return exprNodeConstantForFactoring(ev, v.Expr)
-	case *sql.UnaryOp:
-		return exprNodeConstantForFactoring(ev, v.Operand)
-	case *sql.BinaryOp:
-		return exprNodeConstantForFactoring(ev, v.Left) && exprNodeConstantForFactoring(ev, v.Right)
-	case *sql.CastExpr:
-		return exprNodeConstantForFactoring(ev, v.Operand)
-	case *sql.IsNull:
-		return exprNodeConstantForFactoring(ev, v.Operand)
-	case *sql.IsNotNull:
-		return exprNodeConstantForFactoring(ev, v.Operand)
-	case *sql.IsTrue:
-		return exprNodeConstantForFactoring(ev, v.Operand)
-	case *sql.IsFalse:
-		return exprNodeConstantForFactoring(ev, v.Operand)
-	case *sql.IsDistinctFrom:
-		return exprNodeConstantForFactoring(ev, v.Left) && exprNodeConstantForFactoring(ev, v.Right)
-	case *sql.IsNotDistinctFrom:
-		return exprNodeConstantForFactoring(ev, v.Left) && exprNodeConstantForFactoring(ev, v.Right)
-	case *sql.Between:
-		return exprNodeConstantForFactoring(ev, v.Operand) &&
-			exprNodeConstantForFactoring(ev, v.Low) && exprNodeConstantForFactoring(ev, v.High)
-	case *sql.RowValue:
-		for _, item := range v.Values {
-			if !exprNodeConstantForFactoring(ev, item) {
-				return false
-			}
-		}
-		return true
-	case *sql.FuncCall:
-		if ev == nil {
-			return false
-		}
-		fn, ok := ev.ctx.Functions().Find(v.Name)
-		if !ok || fn.Type != function.TypeScalar || !fn.Deterministic {
-			return false
-		}
-		return exprConstantForFactoring(ev, v.Args)
 	}
-	// ColumnRef, ParameterExpr, Subquery, ExistsExpr, InList, CaseExpr,
-	// RaiseExpr, LikeRangeOpt and anything newer: row-dependent.
 	return false
+}
+
+// exprUnaryFactoringOperand extracts the single operand of the unary AST
+// forms (parentheses, unary operators, CAST and the IS predicates).
+func exprUnaryFactoringOperand(expr sql.Expr) (sql.Expr, bool) {
+	switch v := expr.(type) {
+	case *sql.ParenExpr:
+		return v.Expr, true
+	case *sql.UnaryOp:
+		return v.Operand, true
+	case *sql.CastExpr:
+		return v.Operand, true
+	case *sql.IsNull:
+		return v.Operand, true
+	case *sql.IsNotNull:
+		return v.Operand, true
+	case *sql.IsTrue:
+		return v.Operand, true
+	case *sql.IsFalse:
+		return v.Operand, true
+	}
+	return nil, false
+}
+
+// exprBinaryFactoringOperands extracts both operands of the binary AST forms
+// accepted for constant factoring.
+func exprBinaryFactoringOperands(expr sql.Expr) (sql.Expr, sql.Expr, bool) {
+	switch v := expr.(type) {
+	case *sql.BinaryOp:
+		return v.Left, v.Right, true
+	case *sql.IsDistinctFrom:
+		return v.Left, v.Right, true
+	case *sql.IsNotDistinctFrom:
+		return v.Left, v.Right, true
+	}
+	return nil, nil, false
+}
+
+// exprBetweenFactoringOperands extracts the operand and bounds of BETWEEN.
+func exprBetweenFactoringOperands(expr sql.Expr) (sql.Expr, sql.Expr, sql.Expr, bool) {
+	v, ok := expr.(*sql.Between)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	return v.Operand, v.Low, v.High, true
+}
+
+// exprFactoringRowValues extracts the ROW value list; non-ROW nodes are not
+// row-dependent by themselves but have no list to walk.
+func exprFactoringRowValues(expr sql.Expr) ([]sql.Expr, bool) {
+	v, ok := expr.(*sql.RowValue)
+	if !ok {
+		return nil, false
+	}
+	return v.Values, true
+}
+
+// exprRowValueConstantForFactoring applies the constant test to every ROW
+// element, stopping at the first row-dependent one.
+func exprRowValueConstantForFactoring(ev *Evaluator, values []sql.Expr) bool {
+	for _, value := range values {
+		if !exprNodeConstantForFactoring(ev, value) {
+			return false
+		}
+	}
+	return true
+}
+
+// exprFuncCallConstantForFactoring accepts only deterministic scalar functions
+// whose arguments are all constants. A nil evaluator cannot resolve functions
+// and is conservatively rejected.
+func exprFuncCallConstantForFactoring(ev *Evaluator, call *sql.FuncCall) bool {
+	if ev == nil {
+		return false
+	}
+	fn, ok := ev.ctx.Functions().Find(call.Name)
+	if !ok || fn.Type != function.TypeScalar || !fn.Deterministic {
+		return false
+	}
+	return exprConstantForFactoring(ev, call.Args)
 }
 
 // engineSQLiteOffset is the sqlite_offset() INLINEFUNC (expr.c:4578,
