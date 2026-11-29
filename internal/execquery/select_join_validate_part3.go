@@ -113,48 +113,73 @@ func (e *SelectEngine) joinGroupColumnNames(s *sql.SelectStmt) []string {
 	if s == nil {
 		return nil
 	}
-	var left []string
-	if s.From.Name != "" {
-		left, _ = e.tableColumnNames(s.From.Name)
-	} else if s.From.Subquery != nil {
-		left = e.subqueryJoinColNames(s.From.Subquery)
-	}
+	left := e.joinGroupLeftNames(s.From)
 	for _, join := range s.Joins {
-		var right []string
-		if join.Table.JoinGroup && join.Table.Subquery != nil {
-			right = e.joinGroupColumnNames(join.Table.Subquery)
-		} else if join.Table.Subquery != nil {
-			right = e.subqueryJoinColNames(join.Table.Subquery)
-		} else if join.Table.Name != "" {
-			right, _ = e.tableColumnNames(join.Table.Name)
+		right := e.joinGroupRightNames(join)
+		left = appendJoinGroupColumns(left, right, joinGroupMergedColumns(join, left, right))
+	}
+	return left
+}
+
+// joinGroupLeftNames resolves the group's base FROM operand.
+func (e *SelectEngine) joinGroupLeftNames(ref sql.TableRef) []string {
+	if ref.Name != "" {
+		names, _ := e.tableColumnNames(ref.Name)
+		return names
+	}
+	if ref.Subquery != nil {
+		return e.subqueryJoinColNames(ref.Subquery)
+	}
+	return nil
+}
+
+// joinGroupRightNames resolves a joined operand, recursing into nested groups.
+func (e *SelectEngine) joinGroupRightNames(join sql.JoinClause) []string {
+	if join.Table.JoinGroup && join.Table.Subquery != nil {
+		return e.joinGroupColumnNames(join.Table.Subquery)
+	}
+	if join.Table.Subquery != nil {
+		return e.subqueryJoinColNames(join.Table.Subquery)
+	}
+	if join.Table.Name != "" {
+		names, _ := e.tableColumnNames(join.Table.Name)
+		return names
+	}
+	return nil
+}
+
+// joinGroupMergedColumns returns the right columns hidden by USING/NATURAL.
+func joinGroupMergedColumns(join sql.JoinClause, left, right []string) map[string]bool {
+	merged := make(map[string]bool)
+	if isNaturalJoinType(join.JoinType) {
+		leftSet := make(map[string]bool, len(left))
+		for _, name := range left {
+			leftSet[strings.ToLower(name)] = true
 		}
-		merged := make(map[string]bool)
-		if isNaturalJoinType(join.JoinType) {
-			leftSet := make(map[string]bool, len(left))
-			for _, name := range left {
-				leftSet[strings.ToLower(name)] = true
-			}
-			for _, name := range right {
-				if leftSet[strings.ToLower(name)] {
-					merged[strings.ToLower(name)] = true
-				}
-			}
-		} else {
-			for _, name := range join.Using {
+		for _, name := range right {
+			if leftSet[strings.ToLower(name)] {
 				merged[strings.ToLower(name)] = true
 			}
 		}
-		if len(merged) > 0 {
-			for _, name := range right {
-				if !merged[strings.ToLower(name)] {
-					left = append(left, name)
-				}
-			}
-		} else {
-			left = append(left, right...)
-		}
+		return merged
 	}
-	return left
+	for _, name := range join.Using {
+		merged[strings.ToLower(name)] = true
+	}
+	return merged
+}
+
+// appendJoinGroupColumns adds the right columns exposed by the join.
+func appendJoinGroupColumns(left, right []string, merged map[string]bool) []string {
+	if len(merged) > 0 {
+		for _, name := range right {
+			if !merged[strings.ToLower(name)] {
+				left = append(left, name)
+			}
+		}
+		return left
+	}
+	return append(left, right...)
 }
 
 // validateAmbiguousColumnRefs rejects unqualified column references that are
