@@ -3,7 +3,6 @@ gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	frigolite	Open	./frigolite.go
-gocyclo	22	btree	(*BTree).balanceIndexInteriorSplit	./internal/btree/btree_index_balance_interior.go
 gocyclo	20	btree	(*BTree).balanceIndexLeafSplit	./internal/btree/btree_index_balance_leaf.go
 gocyclo	17	btree	(*BTree).commitIndexBalanceParent	./internal/btree/btree_index_balance_window.go
 gocyclo	22	btree	(*BTree).gatherIndexBalancePages	./internal/btree/btree_index_balance_window.go

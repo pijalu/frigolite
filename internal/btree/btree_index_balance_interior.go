@@ -18,68 +18,100 @@ import (
 // when the parent-boundary rebuild fits; the extra output page is included in
 // that rebuild, so no carrier split result is handed to the upper parent.
 func (t *BTree) balanceIndexInteriorSplit(pg *pager.Page, parentPgno, childPageNum uint32, childSplits []leafSplitResult) (bool, []leafSplitResult, error) {
-	if t.isTable || parentPgno == 0 || len(childSplits) != 1 {
-		return false, nil, nil
+	w, levels, ok, err := t.planInteriorSplit(pg, parentPgno, childPageNum, childSplits)
+	if err != nil || !ok {
+		return false, nil, err
+	}
+	if err := t.commitInteriorSplit(w, levels); err != nil {
+		return false, nil, err
+	}
+	return true, nil, nil
+}
+
+// planInteriorSplit gathers and prices the whole parent-child window without
+// touching a page. ok=false is a bail (no placement, no error unless one
+// occurred); the caller keeps the tail split fallback in that case.
+func (t *BTree) planInteriorSplit(pg *pager.Page, parentPgno, childPageNum uint32, childSplits []leafSplitResult) (*indexInteriorWindow, []*indexBalanceCascadeLevel, bool, error) {
+	parentPg, parent, parentCo, ptrBase, ok, err := t.interiorSplitParent(parentPgno)
+	if err != nil || !ok {
+		return nil, nil, false, err
+	}
+	bulk := t.insDepth == 2
+	return t.planInteriorWindow(pg, childPageNum, childSplits, parentPg, parent, parentCo, ptrBase, bulk)
+}
+
+// interiorSplitParent validates the parent page and returns its parsed form
+// plus the cell-pointer base. ok=false is an atomic bail with no error unless
+// reading or parsing failed.
+func (t *BTree) interiorSplitParent(parentPgno uint32) (*pager.Page, *storage.BTreePage, int, int, bool, error) {
+	if t.isTable || parentPgno == 0 {
+		return nil, nil, 0, 0, false, nil
 	}
 	parentPg, err := t.pager.ReadPage(parentPgno)
 	if err != nil {
-		return false, nil, err
+		return nil, nil, 0, 0, false, err
 	}
 	parentCo := contentOffset(parentPg.PageNum)
 	parent, err := storage.ParsePage(parentPg.Data, int(t.pageSize), parentCo)
 	if err != nil {
-		return false, nil, err
+		return nil, nil, 0, 0, false, err
 	}
 	if parent.PageType != storage.PageTypeInteriorIndex {
-		return false, nil, nil
+		return nil, nil, 0, 0, false, nil
 	}
-	ptrBase := parentCo + cellPtrOffset(parent.PageType)
-	// C's bBulk is true when the page being balanced is directly under the
-	// root; the chain's insDepth is the anchor's depth at this point.
-	bulk := t.insDepth == 2
+	return parentPg, parent, parentCo, parentCo + cellPtrOffset(parent.PageType), true, nil
+}
+
+// planInteriorWindow gathers and prices the parent-child window without
+// touching a page, including the cascade's room checks.
+func (t *BTree) planInteriorWindow(pg *pager.Page, childPageNum uint32, childSplits []leafSplitResult, parentPg *pager.Page, parent *storage.BTreePage, parentCo, ptrBase int, bulk bool) (*indexInteriorWindow, []*indexBalanceCascadeLevel, bool, error) {
+	if len(childSplits) != 1 {
+		return nil, nil, false, nil
+	}
 	g, ok, err := t.gatherIndexBalancePages(parentPg, parent, parentCo, ptrBase, pg.PageNum, bulk)
 	if !ok || err != nil {
-		return false, nil, err
+		return nil, nil, false, err
 	}
 	w, ok, err := t.gatherIndexInteriorWindow(parentPg, parent, parentCo, ptrBase, g, pg, childPageNum, childSplits[0])
 	if !ok || err != nil {
-		return false, nil, err
+		return nil, nil, false, err
 	}
 	w.bulk = bulk
 	if err := t.planIndexInteriorWindow(w); err != nil {
-		return false, nil, err
+		return nil, nil, false, err
 	}
 	if w.parentPlan == nil {
-		return false, nil, nil
+		return nil, nil, false, nil
 	}
 	levels, fits, err := t.planIndexBalanceCascade(w.parentPlan)
 	if err != nil || !fits {
-		return false, nil, err
+		return nil, nil, false, err
 	}
-	// All room checks passed. Allocate and encode only now so an atomic bail
-	// can never strand a page or an overflow chain.
+	return w, levels, true, nil
+}
+
+// commitInteriorSplit allocates and writes only after every room check has
+// passed, so an earlier bail cannot strand a page or an overflow chain.
+func (t *BTree) commitInteriorSplit(w *indexInteriorWindow, levels []*indexBalanceCascadeLevel) error {
 	if err := prepareInteriorWindowPages(t, w); err != nil {
-		return false, nil, err
+		return err
 	}
 	if err := t.prepareCascadeLevels(levels, w.outPages[:len(w.cntNew)]); err != nil {
-		return false, nil, err
+		return err
 	}
 	top := cascadeTopPlan(w.parentPlan, levels)
 	if err := t.prepareIndexBalanceParent(top); err != nil {
-		return false, nil, err
+		return err
 	}
 	if err := t.commitIndexBalanceParent(top); err != nil {
-		return false, nil, err
+		return err
 	}
 	for _, cw := range cascadeWindows(levels) {
 		if err := t.writeIndexInteriorPages(cw); err != nil {
-			return false, nil, err
+			return err
 		}
 	}
-	if err := t.writeIndexInteriorPages(w); err != nil {
-		return false, nil, err
-	}
-	return true, nil, nil
+	return t.writeIndexInteriorPages(w)
 }
 
 // indexInteriorWindow holds the merged interior entries and their per-page

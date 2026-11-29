@@ -3319,3 +3319,8 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   converter refactors, compare generated JSON after sorting each
   `callbackProcs` array; the four-file reorder seen on `cmdDoExecSQL` was
   nondeterminism, not drift.
+- `TestSQLiteSuite/vacuum-into/vacuum-into-500` and `testgen/vacuum6` are
+  load-sensitive flakes: both can fail in a batch and pass on repeat/isolated
+  runs at the same HEAD (`vacuum6` with `btree: parent split lost child
+  10336`). Always reproduce on HEAD and repeat before calling either a
+  regression.
