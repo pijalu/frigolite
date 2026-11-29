@@ -243,82 +243,109 @@ func (e *SelectEngine) whererefCollect(where sql.Expr, tableName string) ([]inde
 // collectIndexedRefs would have produced) and precomputes the seekableRefs
 // outcome for the all-plain shape. nil marks a refused shape.
 func (e *SelectEngine) whererefBuild(where sql.Expr, tableName string) *whererefSkeleton {
-	if !whererefCensusOK(where) {
-		return nil
-	}
-	if e.whererefTableHasPartialIndex(tableName) {
+	if !whererefCensusOK(where) || e.whererefTableHasPartialIndex(tableName) {
 		return nil
 	}
 	sk := &whererefSkeleton{}
 	var refs []indexedRef
 	var refSite []int32
-	refuse := false
 	walkExpr(where, func(n sql.Expr) {
 		if binop, isOp := n.(*sql.BinaryOp); isOp {
 			sk.recordBinary(binop, tableName, e, where, &refs, &refSite)
 		}
 	})
-	walkExpr(where, func(n sql.Expr) {
-		if bt, isBt := n.(*sql.Between); isBt {
-			if _, isCol := bt.Operand.(*sql.ColumnRef); !isCol {
-				// findIndexOnExpr resolves the operand's rendered text,
-				// which a slot-path literal rewrite can change.
-				refuse = true
-				return
-			}
-			sk.recordBetween(bt, tableName, e, where, &refs, &refSite)
-		}
-	})
-	for _, ref := range refs {
-		if _, isRef := ref.constantExpr.(*sql.ColumnRef); isRef {
-			// A correlated bound: the value comes from the enclosing outer
-			// rows at execution, not from a literal leaf the slot-path
-			// replay can re-read — refuse the memo (the uncached walk runs
-			// fresh per execution).
-			refuse = true
-			break
-		}
+	refuse := e.whererefRecordBetweens(where, tableName, sk, &refs, &refSite)
+	if !refuse {
+		refuse = whererefHasCorrelatedRef(refs)
 	}
 	if !refuse {
-		// A comparison whose bound resolves through the enclosing outer
-		// rows (the correlated-bound class): the skeleton's recordBinary
-		// extraction cannot reproduce it — refuse the memo.
-		walkExpr(where, func(n sql.Expr) {
-			if refuse {
-				return
-			}
-			if binop, isOp := n.(*sql.BinaryOp); isOp && binop.Operator != "LIKE" {
-				if colRef, constVal, constExpr := findColAndConstExpr(binop, e); colRef == nil || (constVal == nil && constExpr == nil) {
-					if cr, bound, _ := e.seekRefSides(binop, tableName); cr != nil && bound != nil {
-						refuse = true
-					}
-				}
-			}
-		})
+		refuse = e.whererefHasCorrelatedComparison(where, tableName)
 	}
 	if refuse {
 		return nil
 	}
-	sk.likeFree = true
-	for i := range sk.sites {
-		if sk.sites[i].kind == whererefSiteLike {
-			sk.likeFree = false
-			break
-		}
-	}
+	sk.likeFree = whererefIsLikeFree(sk)
 	if sk.likeFree {
 		sk.refCount = len(refs)
-		order := e.seekableRefOrder(refs, tableName)
-		if len(order) > 0 {
-			sk.seekRefs = make([]int32, len(order))
-			sk.seekSites = make([]int32, len(order))
-			for k, ri := range order {
-				sk.seekRefs[k] = ri
-				sk.seekSites[k] = refSite[ri]
-			}
-		}
+		e.whererefFillSeekRefs(sk, refs, refSite, tableName)
 	}
 	return sk
+}
+
+// whererefRecordBetweens records BETWEEN sites and reports a refused operand.
+func (e *SelectEngine) whererefRecordBetweens(where sql.Expr, tableName string, sk *whererefSkeleton, refs *[]indexedRef, refSite *[]int32) bool {
+	refuse := false
+	walkExpr(where, func(n sql.Expr) {
+		bt, isBt := n.(*sql.Between)
+		if !isBt {
+			return
+		}
+		if _, isCol := bt.Operand.(*sql.ColumnRef); !isCol {
+			// findIndexOnExpr resolves the operand's rendered text,
+			// which a slot-path literal rewrite can change.
+			refuse = true
+			return
+		}
+		sk.recordBetween(bt, tableName, e, where, refs, refSite)
+	})
+	return refuse
+}
+
+// whererefHasCorrelatedRef refuses refs whose bound is an outer-row column.
+func whererefHasCorrelatedRef(refs []indexedRef) bool {
+	for _, ref := range refs {
+		if _, isRef := ref.constantExpr.(*sql.ColumnRef); isRef {
+			// A correlated bound comes from the enclosing outer rows at
+			// execution, not from a literal leaf the slot-path replay can
+			// re-read — refuse the memo.
+			return true
+		}
+	}
+	return false
+}
+
+// whererefHasCorrelatedComparison refuses comparisons bound through outer rows.
+func (e *SelectEngine) whererefHasCorrelatedComparison(where sql.Expr, tableName string) bool {
+	refuse := false
+	walkExpr(where, func(n sql.Expr) {
+		if refuse {
+			return
+		}
+		binop, isOp := n.(*sql.BinaryOp)
+		if !isOp || binop.Operator == "LIKE" {
+			return
+		}
+		if colRef, constVal, constExpr := findColAndConstExpr(binop, e); colRef == nil || (constVal == nil && constExpr == nil) {
+			if cr, bound, _ := e.seekRefSides(binop, tableName); cr != nil && bound != nil {
+				refuse = true
+			}
+		}
+	})
+	return refuse
+}
+
+// whererefIsLikeFree reports whether the skeleton has no LIKE site.
+func whererefIsLikeFree(sk *whererefSkeleton) bool {
+	for i := range sk.sites {
+		if sk.sites[i].kind == whererefSiteLike {
+			return false
+		}
+	}
+	return true
+}
+
+// whererefFillSeekRefs precomputes the seekable ref/site order.
+func (e *SelectEngine) whererefFillSeekRefs(sk *whererefSkeleton, refs []indexedRef, refSite []int32, tableName string) {
+	order := e.seekableRefOrder(refs, tableName)
+	if len(order) == 0 {
+		return
+	}
+	sk.seekRefs = make([]int32, len(order))
+	sk.seekSites = make([]int32, len(order))
+	for k, ri := range order {
+		sk.seekRefs[k] = ri
+		sk.seekSites[k] = refSite[ri]
+	}
 }
 
 // recordBinary resolves one BinaryOp predicate with the uncached collector's
