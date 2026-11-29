@@ -1,6 +1,5 @@
 gocyclo	16	execddl	renamedColumnInUpdateFromSubquery	./internal/execddl/alter_rename.go
 gocyclo	16	execdml	(*DMLExecutor).execDeleteInner	./internal/execdml/delete.go
-gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
 gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	tclStringMatch	./tools/tclconvert/tcl/interp_string.go

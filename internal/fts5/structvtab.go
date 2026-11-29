@@ -134,9 +134,9 @@ func (v *structVTab) Open() (vtab.Cursor, error) {
 
 // structRow is one output row (fts5structColumnMethod).
 type structRow struct {
-	level, segment, merge, segid    int64
-	leaf1, leaf2, loc1, loc2        int64
-	npgtomb, ntomb, nentry          int64
+	level, segment, merge, segid int64
+	leaf1, leaf2, loc1, loc2     int64
+	npgtomb, ntomb, nentry       int64
 }
 
 // structCursor walks the decoded segments (fts5structNextMethod/EofMethod).
@@ -162,31 +162,37 @@ func (c *structCursor) Column(idx int) (interface{}, error) {
 		return nil, fmt.Errorf("fts5_structure: no such column")
 	}
 	r := c.rows[c.idx-1]
+	return structColumnValue(r, idx), nil
+}
+
+// structColumnValue maps a zero-based column index to its decoded field.
+// The hidden struct column renders NULL.
+func structColumnValue(r structRow, idx int) interface{} {
 	switch idx {
 	case 0:
-		return r.level, nil
+		return r.level
 	case 1:
-		return r.segment, nil
+		return r.segment
 	case 2:
-		return r.merge, nil
+		return r.merge
 	case 3:
-		return r.segid, nil
+		return r.segid
 	case 4:
-		return r.leaf1, nil
+		return r.leaf1
 	case 5:
-		return r.leaf2, nil
+		return r.leaf2
 	case 6:
-		return r.loc1, nil
+		return r.loc1
 	case 7:
-		return r.loc2, nil
+		return r.loc2
 	case 8:
-		return r.npgtomb, nil
+		return r.npgtomb
 	case 9:
-		return r.ntomb, nil
+		return r.ntomb
 	case 10:
-		return r.nentry, nil
+		return r.nentry
 	}
-	return nil, nil // struct HIDDEN renders NULL
+	return nil
 }
 
 var _ vtab.HiddenConstraintSetter = (*structVTab)(nil)
