@@ -3310,3 +3310,7 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   guard helper needs full De Morgan care (every `!= nil` becomes `== nil`,
   every `> 0` becomes `== 0`); harness failure-set parity catches a missed
   term that compiles cleanly.
+- Run `go build ./...` BEFORE trusting any complexity-tool output: with a
+  type error in the touched file, gocognit can report bogus `NEW` findings
+  for unrelated functions whose calls it can no longer resolve. Fix the
+  compile error first, then redo the strict-set comparison.

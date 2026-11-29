@@ -262,36 +262,64 @@ func (p *Pager) CacheFlush() error {
 		return nil
 	}
 	if p.wal != nil {
-		if !p.wal.writeLock {
-			if _, err := p.walBeginWriteLocked(false); err != nil {
-				return err
-			}
-		}
-		order := p.flushOrderLocked()
-		pages := make([]*Page, 0, len(order))
-		for _, pageNum := range order {
-			if pg := p.pages[pageNum]; pg != nil {
-				pages = append(pages, pg)
-			}
-		}
-		return p.wal.spill(pages)
+		return p.cacheFlushWAL()
 	}
 	if err := p.openRollbackJournalLocked(); err != nil {
 		return err
 	}
 	order := p.flushOrderLocked()
-	var maxEnd int64
-	for _, pageNum := range order {
-		if end := int64(pageNum) * int64(p.pageSize); end > maxEnd {
-			maxEnd = end
-		}
-	}
+	maxEnd := cacheFlushMaxEnd(order, p.pageSize)
 	if maxEnd > p.fileSize {
 		if err := quota.CheckDBFileGrowth(p.path, maxEnd); err != nil {
 			return err
 		}
 	}
-	flushedPage1 := false
+	flushedPage1, err := p.cacheFlushWritePages(order)
+	if err != nil {
+		return err
+	}
+	if maxEnd > p.fileSize {
+		p.fileSize = maxEnd
+	}
+	p.refreshKnownFileStampAfterFlush(flushedPage1)
+	p.cacheFlushSyncTail()
+	return nil
+}
+
+// cacheFlushWAL spills dirty pages as WAL frames under the write lock. The
+// write lock may already be held by the enclosing write transaction.
+func (p *Pager) cacheFlushWAL() error {
+	if !p.wal.writeLock {
+		if _, err := p.walBeginWriteLocked(false); err != nil {
+			return err
+		}
+	}
+	order := p.flushOrderLocked()
+	pages := make([]*Page, 0, len(order))
+	for _, pageNum := range order {
+		if pg := p.pages[pageNum]; pg != nil {
+			pages = append(pages, pg)
+		}
+	}
+	return p.wal.spill(pages)
+}
+
+// cacheFlushMaxEnd returns the highest byte offset touched by the flush
+// order, used for the pre-write file-growth quota check.
+func cacheFlushMaxEnd(order []uint32, pageSize uint32) int64 {
+	var maxEnd int64
+	for _, pageNum := range order {
+		if end := int64(pageNum) * int64(pageSize); end > maxEnd {
+			maxEnd = end
+		}
+	}
+	return maxEnd
+}
+
+// cacheFlushWritePages writes each dirty page, patches page 1's header from
+// the pager header when both carry one, and reports whether page 1 was
+// flushed (the stamp refresh keys off that).
+func (p *Pager) cacheFlushWritePages(order []uint32) (flushedPage1 bool, err error) {
 	for _, pageNum := range order {
 		pg := p.pages[pageNum]
 		if pg == nil {
@@ -302,21 +330,19 @@ func (p *Pager) CacheFlush() error {
 		}
 		off := int64(pageNum-1) * int64(p.pageSize)
 		if _, err := p.file.WriteAt(pg.Data, off); err != nil {
-			return fmt.Errorf("pager: cache flush page %d: %w", pageNum, err)
+			return flushedPage1, fmt.Errorf("pager: cache flush page %d: %w", pageNum, err)
 		}
 		if pageNum == 1 {
 			flushedPage1 = true
 		}
 	}
-	if maxEnd > p.fileSize {
-		p.fileSize = maxEnd
-	}
-	p.refreshKnownFileStampAfterFlush(flushedPage1)
-	// C's CommitPhaseOne tail: the database file sync (xSync) after the
-	// dirty pages reach the file, when the synchronous level is not OFF
-	// (pager.c:6595's syncJournal + sqlite3OsSync(db, syncFlags)). The
-	// fixture VFS's xSync callback observes it (pagerfault-2's faultsim
-	// save fires on the first non-journal sync).
+	return flushedPage1, nil
+}
+
+// cacheFlushSyncTail performs the CommitPhaseOne database sync after dirty
+// pages reach the file, unless the synchronous level is OFF. The WALTRACE
+// events stay on the same side of the sync as before the extraction.
+func (p *Pager) cacheFlushSyncTail() {
 	if os.Getenv("FRIGOLITE_WALTRACE") != "" {
 		fmt.Fprintf(os.Stderr, "FAULTDBG flush tail jm=%s flags=%d dirty=%d\n", p.journalMode, p.walSyncFlags, len(p.dirty))
 	}
@@ -324,7 +350,6 @@ func (p *Pager) CacheFlush() error {
 		fmt.Fprintf(os.Stderr, "FAULTDBG dbsync event on %s\n", p.path)
 		p.vfsSync(p.path, 1)
 	}
-	return nil
 }
 
 // Flush is the public flush entry point. See flushAll for the actual work.

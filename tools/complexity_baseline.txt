@@ -4,7 +4,6 @@ gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_
 gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
-gocognit	34	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	22	btree	(*BTree).balanceIndexInteriorSplit	./internal/btree/btree_index_balance_interior.go
@@ -52,7 +51,6 @@ gocyclo	20	fts5	(*Table).applyLoadedConfigRow	./internal/fts5/storage.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
 gocyclo	16	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocyclo	25	pager	hotJournalProbe	./internal/pager/journal.go
-gocyclo	24	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
 gocyclo	19	pager	(*Pager).flushFilePagesLocked	./internal/pager/pagercommit.go
 gocyclo	17	pager	openPager	./internal/pager/pageropen.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
