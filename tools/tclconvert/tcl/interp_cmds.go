@@ -1840,75 +1840,104 @@ func commandDoSelectTests(i *Interp, rawWords []rawWord, args []string, localVar
 	prefix := args[0]
 	i.selectGroup++
 	groupName := fmt.Sprintf("select_tests_%d", i.selectGroup)
-	var query, queryMode, repair, errorFormat string
-	errorMode := false
-	for pos := 1; pos+1 < len(args)-1; pos++ {
-		switch args[pos] {
-		case "-query":
-			query = args[pos+1]
-			queryMode = "query"
-		case "-tclquery":
-			query = args[pos+1]
-			queryMode = "tclquery"
-		case "-error":
-			errorMode = true
-			errorFormat = args[pos+1]
-		case "-errorformat":
-			errorMode = true
-			errorFormat = args[pos+1]
-		case "-repair":
-			repair = args[pos+1]
-		}
-		if args[pos] == "-query" || args[pos] == "-tclquery" || args[pos] == "-repair" || args[pos] == "-error" || args[pos] == "-errorformat" {
-			pos++
-		}
-	}
+	opts := parseSelectTestOptions(args)
 	triples := splitList(args[len(args)-1])
 	if len(triples) == 0 || len(triples)%3 != 0 {
 		return fmt.Errorf("SELECT test list must contain test-number, SQL, expected-result triples")
 	}
+	return i.emitSelectTestStatements(prefix, groupName, triples, opts, localVars)
+}
+
+// emitSelectTestStatements appends one statement pair for every triple.
+func (i *Interp) emitSelectTestStatements(prefix, groupName string, triples []string, opts selectTestOptions, localVars map[string]string) error {
 	for pos := 0; pos < len(triples); pos += 3 {
 		name := prefix + "." + triples[pos]
-		if repair != "" {
-			if err := i.captureSelectTestRepair(repair, name, localVars); err != nil {
+		if opts.repair != "" {
+			if err := i.captureSelectTestRepair(opts.repair, name, localVars); err != nil {
 				return err
 			}
 		}
-		stmtType := "exec"
-		if errorMode {
-			stmtType = "catch"
-		}
-		i.stmts = append(i.stmts, Stmt{Type: stmtType, SQL: triples[pos+1], TestName: name, GroupName: groupName})
-		if query != "" {
-			// Canonical TCL list serialization keeps empty elements as {}
-			// (a plain space-join would lose them: {{} {} 1 i} -> "  1 i").
-			expected := tclList(splitList(triples[pos+2]))
-			i.stmts = append(i.stmts, Stmt{Type: queryMode, SQL: query, Expected: expected, TestName: name, GroupName: groupName})
-		} else {
-			expected := tclList(splitList(triples[pos+2]))
-			if errorMode {
-				formattedError := strings.TrimSpace(errorFormat)
-				if strings.Contains(errorFormat, "%") && expected != "" {
-					formatValues := splitList(triples[pos+2])
-					for index, value := range formatValues {
-						formatValues[index] = strings.Trim(value, "{}")
-					}
-					formattedError = strings.TrimSpace(tclFormat(errorFormat, formatValues))
-				}
-				expected = "1"
-				if formattedError != "" {
-					expected += " {" + formattedError + "}"
-				}
-			}
-			i.stmts[len(i.stmts)-1].Expected = expected
-		}
-		if repair != "" {
-			if err := i.captureSelectTestRepair(repair, name, localVars); err != nil {
+		i.appendSelectTestStatements(name, groupName, triples[pos+1], triples[pos+2], opts)
+		if opts.repair != "" {
+			if err := i.captureSelectTestRepair(opts.repair, name, localVars); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// appendSelectTestStatements appends the execution and optional query statements.
+func (i *Interp) appendSelectTestStatements(name, groupName, sqlValue, expectedValue string, opts selectTestOptions) {
+	stmtType := "exec"
+	if opts.errorMode {
+		stmtType = "catch"
+	}
+	i.stmts = append(i.stmts, Stmt{Type: stmtType, SQL: sqlValue, TestName: name, GroupName: groupName})
+	if opts.query != "" {
+		// Canonical TCL list serialization keeps empty elements as {}
+		// (a plain space-join would lose them: {{} {} 1 i} -> "  1 i").
+		expected := selectTestExpected(expectedValue, false, "")
+		i.stmts = append(i.stmts, Stmt{Type: opts.queryMode, SQL: opts.query, Expected: expected, TestName: name, GroupName: groupName})
+		return
+	}
+	expected := selectTestExpected(expectedValue, opts.errorMode, opts.errorFormat)
+	i.stmts[len(i.stmts)-1].Expected = expected
+}
+
+// selectTestOptions holds the flags accepted by do_select_tests.
+type selectTestOptions struct {
+	query       string
+	queryMode   string
+	repair      string
+	errorFormat string
+	errorMode   bool
+}
+
+// parseSelectTestOptions scans the flag arguments before the trailing triple list.
+func parseSelectTestOptions(args []string) selectTestOptions {
+	opts := selectTestOptions{}
+	for pos := 1; pos+1 < len(args)-1; pos++ {
+		switch args[pos] {
+		case "-query":
+			opts.query = args[pos+1]
+			opts.queryMode = "query"
+			pos++
+		case "-tclquery":
+			opts.query = args[pos+1]
+			opts.queryMode = "tclquery"
+			pos++
+		case "-error", "-errorformat":
+			opts.errorMode = true
+			opts.errorFormat = args[pos+1]
+			pos++
+		case "-repair":
+			opts.repair = args[pos+1]
+			pos++
+		}
+	}
+	return opts
+}
+
+// selectTestExpected renders the triple's expected result for one statement.
+func selectTestExpected(value string, errorMode bool, errorFormat string) string {
+	expected := tclList(splitList(value))
+	if !errorMode {
+		return expected
+	}
+	formattedError := strings.TrimSpace(errorFormat)
+	if strings.Contains(errorFormat, "%") && expected != "" {
+		formatValues := splitList(value)
+		for index, item := range formatValues {
+			formatValues[index] = strings.Trim(item, "{}")
+		}
+		formattedError = strings.TrimSpace(tclFormat(errorFormat, formatValues))
+	}
+	expected = "1"
+	if formattedError != "" {
+		expected += " {" + formattedError + "}"
+	}
+	return expected
 }
 
 func (i *Interp) captureSelectTestRepair(script, testName string, localVars map[string]string) error {
