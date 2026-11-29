@@ -10,7 +10,6 @@ gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename
 gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
 gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
-gocognit	35	execquery	(*SelectEngine).orderJoinRightByAutomaticIndex	./internal/execquery/select_join_plan.go
 gocognit	34	execquery	(*SelectEngine).joinGroupColumnNames	./internal/execquery/select_join_validate_part3.go
 gocognit	40	function	decodeSQLiteFloat	./internal/function/function_printf.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
@@ -62,7 +61,6 @@ gocyclo	21	execquery	ForEachExprChild	./internal/execquery/select_expr.go
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
 gocyclo	19	execquery	(*SelectEngine).selectIndexSeekPlanFor	./internal/execquery/select_index_seek.go
 gocyclo	30	execquery	(*SelectEngine).buildJoinDeliveryPlan	./internal/execquery/select_join_order.go
-gocyclo	23	execquery	(*SelectEngine).orderJoinRightByAutomaticIndex	./internal/execquery/select_join_plan.go
 gocyclo	24	execquery	(*SelectEngine).joinBaseScanRows	./internal/execquery/select_join_scan.go
 gocyclo	17	execquery	(*SelectEngine).joinBaseWalkCandidate	./internal/execquery/select_join_scan.go
 gocyclo	17	execquery	(*SelectEngine).joinGroupColumnNames	./internal/execquery/select_join_validate_part3.go

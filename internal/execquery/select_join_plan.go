@@ -572,6 +572,21 @@ func (e *SelectEngine) orderJoinRightByAutomaticIndex(where sql.Expr, rows []Row
 	if where == nil || len(rows) < 2 {
 		return rows
 	}
+	constraints := automaticJoinEqualityConstraints(where, defs, rightName)
+	if len(constraints) == 0 {
+		return rows
+	}
+	filtered := e.filterJoinRightRows(rows, constraints, rightName)
+	if len(filtered) < 2 {
+		return filtered
+	}
+	sortJoinRightByDeclaredColumns(filtered, defs)
+	return filtered
+}
+
+// automaticJoinEqualityConstraints collects WHERE equalities usable as an
+// automatic covering-index filter on the right operand.
+func automaticJoinEqualityConstraints(where sql.Expr, defs []sql.ColumnDef, rightName string) []sql.Expr {
 	var constraints []sql.Expr
 	for _, term := range splitAnd(where) {
 		bin, ok := term.(*sql.BinaryOp)
@@ -592,9 +607,11 @@ func (e *SelectEngine) orderJoinRightByAutomaticIndex(where sql.Expr, rows []Row
 		}
 		constraints = append(constraints, term)
 	}
-	if len(constraints) == 0 {
-		return rows
-	}
+	return constraints
+}
+
+// filterJoinRightRows keeps right rows satisfying every automatic-index term.
+func (e *SelectEngine) filterJoinRightRows(rows []RowMap, constraints []sql.Expr, rightName string) []RowMap {
 	filtered := make([]RowMap, 0, len(rows))
 	for _, row := range rows {
 		probe := make(RowMap, len(row)*2)
@@ -615,19 +632,20 @@ func (e *SelectEngine) orderJoinRightByAutomaticIndex(where sql.Expr, rows []Row
 			filtered = append(filtered, row)
 		}
 	}
-	if len(filtered) < 2 {
-		return filtered
-	}
-	sort.SliceStable(filtered, func(i, j int) bool {
+	return filtered
+}
+
+// sortJoinRightByDeclaredColumns follows SQLite's automatic covering-index key order.
+func sortJoinRightByDeclaredColumns(rows []RowMap, defs []sql.ColumnDef) {
+	sort.SliceStable(rows, func(i, j int) bool {
 		for _, def := range defs {
-			cmp := util.CompareValues(filtered[i][def.Name], filtered[j][def.Name])
+			cmp := util.CompareValues(rows[i][def.Name], rows[j][def.Name])
 			if cmp != 0 {
 				return cmp < 0
 			}
 		}
 		return false
 	})
-	return filtered
 }
 
 // joinIndexKey unwraps a row value's ColumnValue and CollatedValue wrappers
