@@ -71,56 +71,64 @@ func (p *Pager) CheckExternalFile() (bool, error) {
 		p.applyExternalChangeLocked(vers, size)
 		changed = true
 	}
-	// C's pagerOpenWalIfPresent (pager.c:3337) runs on EVERY shared-lock
-	// acquisition, after the change-version compare: a "-wal" beside a
-	// non-empty database opens this connection's WAL — a pager that
-	// attached no log at open (the file was empty then, or another
-	// connection's journal_mode=wal switch happened later) observes the
-	// switch at its next statement (wal-14's db2, opened on a 0-byte
-	// database). A "-wal" beside an EMPTY database is garbage: C deletes
-	// it (sqlite3OsDelete(zWal)).
-	if p.wal == nil {
-		if _, err := os.Stat(p.path + "-wal"); err == nil {
-			// C's pagerPagecount: the main file's page count (caller
-			// holds p.mu; FilePageCount would re-lock).
-			nPages := int64(0)
-			if info, serr := p.file.Stat(); serr == nil && p.pageSize > 0 {
-				nPages = info.Size() / int64(p.pageSize)
-			}
-			if nPages == 0 {
-				_ = os.Remove(p.path + "-wal")
-			} else {
-				// C's pagerOpenWalIfPresent propagates sqlite3PagerOpenWal's
-				// rc (pager.c:5432-5438, assert(pPager->pWal==0 ||
-				// rc==SQLITE_OK)); a WAL that cannot be recovered right now
-				// is a statement error, not a silent fallback to the main
-				// file. A persistent recovery-lock veto burns the retry
-				// budget into SQLITE_PROTOCOL ("locking protocol",
-				// walprotocol-1.3/1.4).
-				w, werr := openWal(p, p.path, p.pageSize)
-				if werr != nil {
-					return false, werr
-				}
-				p.wal = w
-				p.journalMode = "wal"
-				// attachWalAtOpen's post-attach adoption: the committed
-				// page count comes from the wal-index header, the cache
-				// drops, and page 1 is re-read through the log.
-				if n := w.hdr.NPage; n > 0 {
-					p.numPages = n
-				}
-				p.pages = make(map[uint32]*Page)
-				p.header = nil
-				if p.numPages > 0 {
-					if _, rerr := p.readPageLocked(1); rerr != nil {
-						return false, rerr
-					}
-				}
-				changed = true
-			}
+	walAttached, err := p.openWalIfPresentLocked()
+	if err != nil {
+		return false, err
+	}
+	return changed || walAttached, nil
+}
+
+// openWalIfPresentLocked implements C's pagerOpenWalIfPresent after the file
+// stamp compare. Caller holds p.mu. A "-wal" beside an empty main file is
+// garbage and is deleted; a non-empty database adopts the log as this
+// connection's WAL. Returns whether a WAL was attached.
+func (p *Pager) openWalIfPresentLocked() (bool, error) {
+	if p.wal != nil {
+		return false, nil
+	}
+	walPath := p.path + "-wal"
+	if _, err := os.Stat(walPath); err != nil {
+		return false, nil
+	}
+	if p.mainFilePageCountLocked() == 0 {
+		os.Remove(walPath)
+		return false, nil
+	}
+	w, err := openWal(p, p.path, p.pageSize)
+	if err != nil {
+		return false, err
+	}
+	if err := p.attachWalLocked(w); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// mainFilePageCountLocked reports the main database's page count from its
+// current stat. Caller holds p.mu, so the pager's file metadata is stable.
+func (p *Pager) mainFilePageCountLocked() int64 {
+	if info, err := p.file.Stat(); err == nil && p.pageSize > 0 {
+		return info.Size() / int64(p.pageSize)
+	}
+	return 0
+}
+
+// attachWalLocked adopts w as this connection's WAL, drops the stale cache,
+// and reloads page 1 through the log. Caller holds p.mu.
+func (p *Pager) attachWalLocked(w *walWriter) error {
+	p.wal = w
+	p.journalMode = "wal"
+	if n := w.hdr.NPage; n > 0 {
+		p.numPages = n
+	}
+	p.pages = make(map[uint32]*Page)
+	p.header = nil
+	if p.numPages > 0 {
+		if _, err := p.readPageLocked(1); err != nil {
+			return err
 		}
 	}
-	return changed, nil
+	return nil
 }
 
 // applyExternalChangeLocked adopts an externally-modified database file: the

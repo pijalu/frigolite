@@ -1,4 +1,3 @@
-gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	20	btree	(*BTree).balanceIndexLeafSplit	./internal/btree/btree_index_balance_leaf.go
 gocyclo	17	btree	(*BTree).commitIndexBalanceParent	./internal/btree/btree_index_balance_window.go
@@ -34,7 +33,6 @@ gocyclo	18	execquery	classifyVtabRowValue	./internal/execquery/vtab_bestindex.go
 gocyclo	17	fts	fts3GetNextToken	./internal/fts/exprtest.go
 gocyclo	20	fts5	(*Table).applyLoadedConfigRow	./internal/fts5/storage.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
-gocyclo	16	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocyclo	19	pager	(*Pager).flushFilePagesLocked	./internal/pager/pagercommit.go
 gocyclo	17	pager	openPager	./internal/pager/pageropen.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
