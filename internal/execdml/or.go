@@ -828,59 +828,25 @@ func flattenOrTerms(expr sql.Expr) []sql.Expr {
 // constant scalar subquery (one that does not reference the outer table).
 func (e *DMLExecutor) extractEquality(expr sql.Expr, outerCols map[string]bool) (string, interface{}, bool, bool) {
 	expr = unwrapParen(expr)
-	// "col IS NULL" is an equality on NULL: SQLite serves it with an index
-	// seek ("SEARCH t2 USING INDEX t2e (e=?)"). No affinity applies.
-	if isNull, ok := expr.(*sql.IsNull); ok {
-		col, ok := columnRefName(isNull.Operand)
-		if !ok {
-			return "", nil, false, false
-		}
+	if col, ok := extractNullEquality(expr); ok {
 		return col, nil, false, true
 	}
 	b, ok := expr.(*sql.BinaryOp)
-	if !ok {
-		return "", nil, false, false
-	}
-	if b.Operator == "IS" {
-		if _, isNull := b.Right.(*sql.NullLit); !isNull {
-			return "", nil, false, false
-		}
-		col, ok := columnRefName(b.Left)
-		if !ok {
-			return "", nil, false, false
-		}
-		return col, nil, false, true
-	}
-	if b.Operator != "=" {
+	if !ok || b.Operator != "=" {
 		return "", nil, false, false
 	}
 	// A unary "+" wrapper makes the term unusable for an index SEEK: an
 	// index constrains a term only when its operand is a bare column
-	// reference, so "+c=6" cannot drive t1c (SQLite falls back to a scan -
-	// where.c leaves WHERE_CONSTRAINT unset for such a term). The "+" still
-	// strips the column's affinity (columnRefSide's second result), but the
-	// term must not pick an index.
+	// reference, so "+c=6" cannot drive t1c (where.c leaves
+	// WHERE_CONSTRAINT unset for such a term).
 	if isUnaryPlusColumn(b.Left) || isUnaryPlusColumn(b.Right) {
 		return "", nil, false, false
 	}
 	if col, aff, ok := columnRefSide(b.Left); ok {
-		val, ok := e.evalConstExpr(b.Right, outerCols)
-		if !ok || val == nil {
-			// A NULL constant on the value side ("col = NULL") is never
-			// true in SQL: the term is not an index constraint and must
-			// stay residual, where its evaluation rejects every row (the
-			// prefix matcher's nil Val means "col IS NULL" — different
-			// semantics; rowvalue2-4.IDX2's `b == NULL` arm pinned this).
-			return "", nil, false, false
-		}
-		return col, val, aff, true
+		return e.equalityWithColumn(col, b.Right, aff, outerCols)
 	}
 	if col, aff, ok := columnRefSide(b.Right); ok {
-		val, ok := e.evalConstExpr(b.Left, outerCols)
-		if !ok || val == nil {
-			return "", nil, false, false
-		}
-		return col, val, aff, true
+		return e.equalityWithColumn(col, b.Left, aff, outerCols)
 	}
 	return "", nil, false, false
 }

@@ -3,7 +3,6 @@ gocyclo	16	btree	(*BTree).indexBalanceRoom	./internal/btree/btree_index_balance_
 gocyclo	16	execddl	renamedColumnInUpdateFromSubquery	./internal/execddl/alter_rename.go
 gocyclo	16	execddl	(*DDLExecutor).execCreateVirtualTable	./internal/execddl/ddl_vtab.go
 gocyclo	16	execdml	(*DMLExecutor).execDeleteInner	./internal/execdml/delete.go
-gocyclo	16	execdml	(*DMLExecutor).extractEquality	./internal/execdml/or.go
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
 gocyclo	16	execquery	parseRecordSerialTypesOffsetsInto	./internal/execquery/select_scan_helpers.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
