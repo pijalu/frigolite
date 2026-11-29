@@ -70,16 +70,27 @@ lever list. Everything below references it.
    `installIndexOrder` removed. Phase-isolated A/B 182.9k → 199.2k ops/s =
    **1.089×** (two dead-stable rounds); full coverage gate NEW=0 at 67.9%.
 
-## Restart point: lever 4 — indexed-select per-statement planning
+## Lever 4 re-scoped (2026-11-29, post-lever-3): indexed-select is diffuse
 
-`selectIndexSeekPlanFor` is 22% of the indexed-select engine window
-(`/tmp/pp3/indexed-select.cpu.prof`; re-profile with the committed harness:
-`ONLYPHASE=indexed-select CPUPROFILE=... MEMPROFILE=... go run . -index
--reps 1 -rows 50000 -point-ops 1000000`). The path is already
-allocation-lean (62 allocs/stmt), so the win is CPU-shape: memoize the
-remaining per-statement plan work (the whereref-shape memo pattern —
-pointer/stamp-keyed, refusal-safe) or the `bestIndexForRowCount` walk.
-Gap at HEAD: 3.2× vs sqlite (169k → 537k ops/s, full-run shape).
+Re-profiled at levers 1-3 (`ONLYPHASE=indexed-select CPUPROFILE=... go run
+. -index -reps 1 -rows 50000 -point-ops 500000` — do NOT set MEMPROFILE
+here: rate-1 alloc tracking cost ~50x the phase itself, 31M tracked
+allocations): 210k ops/s (levers 1-3 already helped this lane) and the
+engine window has NO dominant site — execRealTableSelect 21.8% cum spread
+thin over the descent/comparator (~4%), per-statement schema checks
+(checkDBFileCtx/parseSchemaName), strings.ToUpper 4.4%, map iterations.
+The old "selectIndexSeekPlanFor 22%" premise is stale. A memo slice has
+poor ROI; a 3.2x -> parity push needs breadth (many small per-statement
+costs) — re-rank after the single-site levers.
+
+## Restart point: lever 5a — group-by aggregate evaluation
+
+`evalAggregatesGroupBy` is 62% of the group-by engine window (profile
+/tmp/pp3/group-by.cpu.prof; re-profile:
+`ONLYPHASE=group-by CPUPROFILE=... go run . -reps 1 -scan-passes 800`).
+Attribute inside it first (group-key build? boxing? per-row map?) before
+planning the slice. Gap: 3.2x vs sqlite (74 -> 240 ops/s full-run shape).
+Single-site candidates beat indexed-select's diffuse shape.
 
 ## Then
 
