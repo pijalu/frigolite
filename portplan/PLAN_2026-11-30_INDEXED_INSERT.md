@@ -164,6 +164,30 @@ prepare cost. Native lock-affected tests (TestNativeThread*/TestWalMVCC/
 TestNativeConcurrent) green; exec + lockreg packages green; full coverage
 gate NEW=0 at 67.9%.
 
+## Page-parse fingerprint shrink LANDED (2026-11-30)
+
+The page-parse memo's fingerprint compared the header PLUS the cell
+pointer array per hit (~200 bytes on a full page). Semantically exact
+shrink: storage.ParsePage reads ONLY the 8-12-byte header
+(PageType/FirstFree/CellCount/FragFree/CellContent/RightmostPtr — the
+canary's snapshot re-derivation reads the same header fields), so the
+fingerprint covers exactly the header: a pointer-array or body change
+leaves the parse identical (consumers read pointer arrays from pg.Data
+live), and a header change fails it. The memoized snapshot shrinks
+12 bytes vs ~200 per page.
+
+Measured honestly: point-select and point-delete straddle noise
+(~1.01×) — the profile's ~8% attribution does not reproduce on these
+lanes (the count walk bypasses the memo entirely, so count-star is
+untouched by design). Kept: correct-by-construction (the fingerprint now
+covers exactly the bytes the parse reads), smaller per-page memo memory;
+the per-page-visit cost's remaining headroom is the ReadPage map+mutex
+and the canary, whose version-counter alternative was INVESTIGATED AND
+PARKED: the mutation sites are not a single choke point (48 dirty-mark
+sites vs ~227 potential Data mutations), so a missed bump would serve a
+stale parse — the exact corruption the fingerprint's completeness
+prevents. btree + pager tests green; full coverage gate NEW=0 at 67.9%.
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:

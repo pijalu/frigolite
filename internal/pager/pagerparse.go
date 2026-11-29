@@ -97,14 +97,19 @@ func (m *pageParseMemo) parsedMatchesSnapshot() bool {
 	}
 }
 
-// parseMemoSpan returns the byte span a parse of pageType/cellCount reads:
-// the page header (8 bytes leaf, 12 interior) plus the cell pointer array.
+// parseMemoSpan returns the byte span whose bytes a parse of
+// pageType/cellCount READS: the page header only (8 bytes leaf, 12
+// interior). The cell pointer array and bodies do not feed the parse
+// (storage.ParsePage reads the header fields alone), so the memo
+// fingerprint — and the snapshot the canary re-derives from — covers
+// exactly the header: a pointer-array or body change leaves the parse
+// identical, and a header change fails the fingerprint.
 func parseMemoSpan(pageType byte, cellCount int) int {
 	span := 8 // leaf header: type, first freeblock, cell count, content start, frag
 	if pageType == storage.PageTypeInteriorIndex || pageType == storage.PageTypeInteriorTable {
 		span = 12 // interior pages add the 4-byte right-most pointer
 	}
-	return span + 2*cellCount
+	return span
 }
 
 // ParsedBTree returns the page's parsed b-tree header for pageSize and
