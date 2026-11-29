@@ -163,48 +163,68 @@ func (c *ConstraintEnforcer) authFKCheckPass(kind string, entry *schema.Entry, o
 // table whose parent key the statement changes, the ON UPDATE / ON DELETE
 // action trigger compiles once per statement.
 func (c *ConstraintEnforcer) authFKActions(kind string, entry *schema.Entry, ownCtx *DatabaseContext, changedCols []string, depth int) {
-	if depth > fkAuthDepthCap {
-		return
-	}
-	if kind != "UPDATE" && kind != "DELETE" {
+	if depth > fkAuthDepthCap || (kind != "UPDATE" && kind != "DELETE") {
 		return
 	}
 	colDefs := c.ctx.ParseColumnDefs(entry.Name, entry.SQL)
 	for _, childCtx := range c.ctx.DBList() {
-		if childCtx == nil || childCtx.Schema == nil {
+		c.authFKActionsInDB(kind, entry, ownCtx, colDefs, childCtx, changedCols, depth)
+	}
+}
+
+// authFKActionsInDB fires action events for child tables in one database.
+func (c *ConstraintEnforcer) authFKActionsInDB(
+	kind string, entry *schema.Entry, ownCtx *DatabaseContext, colDefs []sql.ColumnDef,
+	childCtx *DatabaseContext, changedCols []string, depth int,
+) {
+	if childCtx == nil || childCtx.Schema == nil {
+		return
+	}
+	entries, err := childCtx.Schema.GetEntries(schema.TypeTable)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if !strings.Contains(strings.ToUpper(ent.SQL), "REFERENCES") {
 			continue
 		}
-		entries, err := childCtx.Schema.GetEntries(schema.TypeTable)
-		if err != nil {
+		c.authFKActionsForChildEntry(kind, entry, ownCtx, colDefs, ent, childCtx, changedCols, depth)
+	}
+}
+
+// authFKActionsForChildEntry fires action events for one child table.
+func (c *ConstraintEnforcer) authFKActionsForChildEntry(
+	kind string, entry *schema.Entry, ownCtx *DatabaseContext, colDefs []sql.ColumnDef,
+	ent *schema.Entry, childCtx *DatabaseContext, changedCols []string, depth int,
+) {
+	childColDefs := c.ctx.ParseColumnDefs(ent.Name, ent.SQL)
+	for _, fk := range c.TableFKConstraints(ent, childColDefs) {
+		pEntry, pCtx, rerr := c.fkResolveParent(childCtx, fk.ParentRef)
+		if rerr != nil || pCtx != ownCtx || !strings.EqualFold(pEntry.Name, entry.Name) {
 			continue
 		}
-		for _, ent := range entries {
-			if !strings.Contains(strings.ToUpper(ent.SQL), "REFERENCES") {
-				continue
-			}
-			childColDefs := c.ctx.ParseColumnDefs(ent.Name, ent.SQL)
-			for _, fk := range c.TableFKConstraints(ent, childColDefs) {
-				pEntry, pCtx, rerr := c.fkResolveParent(childCtx, fk.ParentRef)
-				if rerr != nil || pCtx != ownCtx || !strings.EqualFold(pEntry.Name, entry.Name) {
-					continue
-				}
-				action := fk.OnDelete
-				if kind == "UPDATE" {
-					action = fk.OnUpdate
-				}
-				if kind == "UPDATE" {
-					parentCols := fk.ParentCols
-					if len(parentCols) == 0 {
-						parentCols = c.fkParentPKColumns(entry, colDefs)
-					}
-					if !columnsOverlap(parentCols, changedCols) {
-						continue
-					}
-				}
-				c.authActionTriggerEvents(kind, action, entry, ownCtx, colDefs, ent, childCtx, childColDefs, fk, depth)
-			}
+		c.authFKConstraintAction(kind, entry, ownCtx, colDefs, ent, childCtx, childColDefs, fk, changedCols, depth)
+	}
+}
+
+// authFKConstraintAction fires one constraint's action trigger events.
+func (c *ConstraintEnforcer) authFKConstraintAction(
+	kind string, entry *schema.Entry, ownCtx *DatabaseContext, colDefs []sql.ColumnDef,
+	ent *schema.Entry, childCtx *DatabaseContext, childColDefs []sql.ColumnDef,
+	fk FKConstraint, changedCols []string, depth int,
+) {
+	action := fk.OnDelete
+	if kind == "UPDATE" {
+		action = fk.OnUpdate
+		parentCols := fk.ParentCols
+		if len(parentCols) == 0 {
+			parentCols = c.fkParentPKColumns(entry, colDefs)
+		}
+		if !columnsOverlap(parentCols, changedCols) {
+			return
 		}
 	}
+	c.authActionTriggerEvents(kind, action, entry, ownCtx, colDefs, ent, childCtx, childColDefs, fk, depth)
 }
 
 // authActionTriggerEvents fires one action trigger's compile events, in
