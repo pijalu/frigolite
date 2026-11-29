@@ -193,68 +193,70 @@ func tclStringIsClass(class, str string) bool {
 	if str == "" {
 		return true
 	}
-	runes := []rune(str)
-	all := func(pred func(rune) bool) bool {
-		for _, r := range runes {
-			if !pred(r) {
-				return false
-			}
-		}
-		return true
-	}
 	switch class {
 	case "integer", "wideinteger", "entier":
-		if _, ok := parseTclIntLiteral(str); ok {
-			return true
-		}
-		return false
+		_, ok := parseTclIntLiteral(str)
+		return ok
 	case "double":
-		if _, ok := parseTclDoubleLiteral(str); ok {
-			return true
-		}
-		return false
+		_, ok := parseTclDoubleLiteral(str)
+		return ok
 	case "boolean":
-		switch strings.ToLower(str) {
-		case "0", "1", "true", "false", "yes", "no", "on", "off":
-			return true
-		}
-		return false
+		return tclStringIsBoolean(str)
 	case "true":
-		return strings.ToLower(str) == "true" || str == "1" ||
-			strings.EqualFold(str, "yes") || strings.EqualFold(str, "on")
+		return tclStringIsTrue(str)
 	case "false":
-		return strings.ToLower(str) == "false" || str == "0" ||
-			strings.EqualFold(str, "no") || strings.EqualFold(str, "off")
-	case "alpha":
-		return all(unicode.IsLetter)
-	case "alnum":
-		return all(func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-	case "digit":
-		return all(unicode.IsDigit)
-	case "xdigit":
-		return all(func(r rune) bool { return r <= unicode.MaxLatin1 && isHexDigit(byte(r)) })
-	case "space":
-		return all(unicode.IsSpace)
-	case "lower":
-		return all(unicode.IsLower)
-	case "upper":
-		return all(unicode.IsUpper)
-	case "ascii":
-		return all(func(r rune) bool { return r < 0x80 })
-	case "control":
-		return all(unicode.IsControl)
-	case "print":
-		return all(unicode.IsPrint)
-	case "graph":
-		return all(func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) })
-	case "punct":
-		return all(func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) })
-	case "wordchar":
-		return all(func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) })
+		return tclStringIsFalse(str)
 	case "list":
 		return tclIsWellFormedList(str)
 	}
+	pred, known := tclStringClassPredicates[class]
+	if !known {
+		return false
+	}
+	for _, r := range str {
+		if !pred(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// tclStringClassPredicates holds the rune classes accepted by `string is`.
+var tclStringClassPredicates = map[string]func(rune) bool{
+	"alpha":    unicode.IsLetter,
+	"alnum":    func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) },
+	"digit":    unicode.IsDigit,
+	"xdigit":   func(r rune) bool { return r <= unicode.MaxLatin1 && isHexDigit(byte(r)) },
+	"space":    unicode.IsSpace,
+	"lower":    unicode.IsLower,
+	"upper":    unicode.IsUpper,
+	"ascii":    func(r rune) bool { return r < 0x80 },
+	"control":  unicode.IsControl,
+	"print":    unicode.IsPrint,
+	"graph":    func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) },
+	"punct":    func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) },
+	"wordchar": func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) },
+}
+
+// tclStringIsBoolean reports whether str is a canonical Tcl boolean spelling.
+func tclStringIsBoolean(str string) bool {
+	switch strings.ToLower(str) {
+	case "0", "1", "true", "false", "yes", "no", "on", "off":
+		return true
+	}
 	return false
+}
+
+// tclStringIsTrue reports whether str is a canonical Tcl true spelling.
+func tclStringIsTrue(str string) bool {
+	return strings.ToLower(str) == "true" || str == "1" ||
+		strings.EqualFold(str, "yes") || strings.EqualFold(str, "on")
+}
+
+// tclStringIsFalse reports whether str is a canonical Tcl false spelling.
+func tclStringIsFalse(str string) bool {
+	return strings.ToLower(str) == "false" || str == "0" ||
+		strings.EqualFold(str, "no") || strings.EqualFold(str, "off")
 }
 
 // parseTclIntLiteral parses a Tcl integer literal: an optional sign followed
