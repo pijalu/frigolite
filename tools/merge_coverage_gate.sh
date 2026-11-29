@@ -17,17 +17,18 @@ cover_dirs=()
 while IFS= read -r -d '' file; do
   dir="$(dirname "$file")"
   seen=0
-  for existing in "${cover_dirs[@]}"; do
+  for existing in ${cover_dirs[@]+"${cover_dirs[@]}"}; do
     if [ "$existing" = "$dir" ]; then seen=1; break; fi
   done
   if ((seen == 0)); then cover_dirs+=("$dir"); fi
-done < <(find "$artifact_root" -type f -name '*.covmeta' -print0)
+done < <(find "$artifact_root" -type f \( -name 'covmeta.*' -o -name '*.covmeta' \) -print0)
 if ((${#cover_dirs[@]} != 48)); then
   echo "FAIL: expected 48 coverdata directories, got ${#cover_dirs[@]} under $artifact_root" >&2
   exit 1
 fi
 
 echo "== merge shard coverage =="
+mkdir -p "$work/merged"
 joined=$(IFS=,; printf '%s' "${cover_dirs[*]}")
 go tool covdata merge -i="$joined" -o="$work/merged"
 go tool covdata textfmt -i="$work/merged" -o="$work/root.out"
