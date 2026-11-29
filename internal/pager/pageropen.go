@@ -46,35 +46,13 @@ func openPager(path string, pageSize uint32, forceReadOnly bool) (*Pager, error)
 	if err != nil {
 		return nil, err
 	}
-	// The multiplexor group (src/test_multiplex.c multiplexOpen): every
-	// main-database file attaches to a group. With the default chunk size
-	// (2 GiB - 64 KiB) the group is a byte-level pass-through to the single
-	// chunk-0 file; a small chunk size (multiplex_control(2, N)) splits
-	// reads/writes across "path001"... chunk files. A read-only pager keeps
-	// the plain file (the group's disabled writes would surface identical
-	// errors, but chunk files must never be created read-only).
-	var file pagerFile = f
-	var mux *multiplex.Group
-	if readOnlyFallback || forceReadOnly {
-		// read-only: keep the raw file.
-	} else if g, gerr := multiplex.NewGroup(f, cleanPath, false); gerr == nil {
-		file = g
-		mux = g
-	}
+	file, mux := openPagerMux(f, cleanPath, readOnlyFallback, forceReadOnly)
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
 		return nil, fmt.Errorf("pager: stat %s: %w", path, err)
 	}
-	// The file-identity cache (dbFileInfo feeds os.SameFile, which
-	// type-asserts *os.fileStat): chunk 0's RAW stat, not the multiplex
-	// group's aggregated FileInfo wrapper.
-	identityInfo := info
-	if mux != nil {
-		if raw, rerr := mux.Chunk0Stat(); rerr == nil {
-			identityInfo = raw
-		}
-	}
+	identityInfo := pagerIdentityInfo(info, mux)
 
 	pr := &Pager{
 		// SQLITE_DEFAULT_SYNCHRONOUS=2 in the PRAGMA numbering (0=off,
@@ -145,33 +123,56 @@ func openPager(path string, pageSize uint32, forceReadOnly bool) (*Pager, error)
 	// survive until then (RecoverHotJournalIfNeeded, exec's per-statement
 	// check).
 	if err := attachWalAtOpen(pr, cleanPath); err != nil {
-		file.Close()
-		if pr.wal != nil {
-			// The attach succeeded but the post-attach page-1 read failed (a
-			// corrupt page-1 frame): the WAL's wal-index reference must be
-			// released here. C's open-failure path closes the pager and
-			// sqlite3WalClose drops the shm reference; dropping the Pager
-			// without closing the WAL would leak the registry entry and pin
-			// a stale shared header over every later open of the same path.
-			w := pr.wal
-			pr.wal = nil
-			_ = w.Close()
-		}
+		closePagerAfterOpenFailure(pr, file)
 		return nil, err
 	}
+	applyWriteVersionReadOnly(pr)
+	return pr, nil
+}
 
-	// A database whose file-format WRITE version exceeds 1 (WAL or a newer
-	// format) cannot be written by a journal-mode connection: C marks the
-	// pager read-only at lockBtree (rdonly-1.3/1.4 write version 3 into
-	// byte 18 and expect reads to succeed while writes fail
-	// SQLITE_READONLY, "attempt to write a readonly database"). WAL-mode
-	// databases reopening with their -wal file enter WAL mode above and
-	// stay writable.
+// openPagerMux attaches a multiplexor group to a writable main file. A read-
+// only pager keeps the raw file: chunk files must never be created read-only.
+func openPagerMux(f *os.File, cleanPath string, readOnlyFallback, forceReadOnly bool) (pagerFile, *multiplex.Group) {
+	var file pagerFile = f
+	if readOnlyFallback || forceReadOnly {
+		return file, nil
+	}
+	if g, gerr := multiplex.NewGroup(f, cleanPath, false); gerr == nil {
+		return g, g
+	}
+	return file, nil
+}
+
+// pagerIdentityInfo returns chunk 0's RAW stat for the file-identity cache
+// (dbFileInfo feeds os.SameFile): not the multiplex group's wrapper.
+func pagerIdentityInfo(info os.FileInfo, mux *multiplex.Group) os.FileInfo {
+	if mux != nil {
+		if raw, err := mux.Chunk0Stat(); err == nil {
+			return raw
+		}
+	}
+	return info
+}
+
+// closePagerAfterOpenFailure releases the file and the WAL shm reference when
+// a post-attach page-1 read fails (C's sqlite3WalClose on the open-failure
+// path) so no stale shared header pins later opens of the same path.
+func closePagerAfterOpenFailure(pr *Pager, file pagerFile) {
+	file.Close()
+	if pr.wal != nil {
+		w := pr.wal
+		pr.wal = nil
+		_ = w.Close()
+	}
+}
+
+// applyWriteVersionReadOnly marks a journal-mode pager read-only when the
+// header's write version exceeds 1 (rdonly-1.3/1.4). WAL-mode databases stay
+// writable.
+func applyWriteVersionReadOnly(pr *Pager) {
 	if !pr.readOnly && pr.wal == nil && len(pr.header) > 18 && pr.header[18] > 1 {
 		pr.readOnly = true
 	}
-
-	return pr, nil
 }
 
 // openDatabaseFile opens the database file for the pager (pager.c

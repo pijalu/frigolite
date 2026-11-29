@@ -10,7 +10,6 @@ gocyclo	16	execexpr	(*Evaluator).evalBinaryOp	./internal/execexpr/expression_row
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
 gocyclo	16	execquery	parseRecordSerialTypesOffsetsInto	./internal/execquery/select_scan_helpers.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
-gocyclo	17	pager	openPager	./internal/pager/pageropen.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
 gocyclo	16	vtab	moduleCommandWords	./internal/vtab/tclcmd_callback.go
 gocyclo	16	frigolite	collectStmtReadTables	./stmt.go
