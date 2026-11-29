@@ -2001,12 +2001,23 @@ func commandSQLite3(i *Interp, rawWords []rawWord, args []string, localVars map[
 	if len(args) < 2 {
 		return nil
 	}
-	// Options follow the filename: `-vfs <name>` opens through the named
-	// testvfs wrapper (walvfs.test's `sqlite3 db test.db -vfs tvfs`);
-	// `-readonly 1` opens SQLITE_OPEN_READONLY (pager1-4.5.6's
-	// `sqlite3 db test.db -readonly 1`).
-	vfsName := ""
-	readOnly := false
+	vfsName, readOnly := sqlite3OpenOptions(args)
+	i.pendingVFS = vfsName
+	i.pendingReadOnly = readOnly
+	defer func() { i.pendingVFS = ""; i.pendingReadOnly = false }()
+	name, filename := args[0], args[1]
+	if filename == ":memory:" || filename == "" {
+		i.captureSQLite3EmptyOpen(name, filename)
+		return nil
+	}
+	uri, path := sqlite3OpenPath(filename)
+	i.captureSQLite3Open(name, filename, uri, path)
+	return nil
+}
+
+// sqlite3OpenOptions reads the options following the connection filename:
+// -vfs selects a testvfs wrapper, -readonly 1 opens SQLITE_OPEN_READONLY.
+func sqlite3OpenOptions(args []string) (vfsName string, readOnly bool) {
 	for k := 2; k+1 < len(args); k += 2 {
 		if args[k] == "-vfs" {
 			vfsName = args[k+1]
@@ -2015,33 +2026,24 @@ func commandSQLite3(i *Interp, rawWords []rawWord, args []string, localVars map[
 			readOnly = args[k+1] == "1"
 		}
 	}
-	i.pendingVFS = vfsName
-	i.pendingReadOnly = readOnly
-	defer func() { i.pendingVFS = ""; i.pendingReadOnly = false }()
-	name, filename := args[0], args[1]
-	if filename == ":memory:" || filename == "" {
-		if name == "db" {
-			// `sqlite3 db ""` / `sqlite3 db :memory:` swaps the main handle
-			// for a fresh empty database. It must NOT delete the fixture's
-			// lifecycle file: triggerupfrom.test:85-92 does
-			// `db close; sqlite3 db ""` and then ATTACHes the test.db built
-			// by the preceding test (a deleting reset would lose it).
-			i.stmts = append(i.stmts, Stmt{Type: "open_empty_db", TestName: i.curTest})
-		} else if filename == ":memory:" {
-			i.stmts = append(i.stmts, Stmt{Type: "open_named_db", SQL: filename, Database: name, TestName: i.curTest})
-		} else {
-			// `sqlite3 tmp ""` (temptable2-8.2): an empty filename opens a
-			// private temporary database on the named connection — NOT a
-			// close. The harness maps the empty name to a private db.
-			i.stmts = append(i.stmts, Stmt{Type: "open_named_db", SQL: "", Database: name, TestName: i.curTest})
-		}
-		return nil
+	return vfsName, readOnly
+}
+
+// captureSQLite3EmptyOpen handles an in-memory or empty filename: `sqlite3 db
+// :memory:` swaps only the main handle, while `sqlite3 tmp ""` opens a private
+// temporary database on the named connection. No lifecycle file is deleted.
+func (i *Interp) captureSQLite3EmptyOpen(name, filename string) {
+	if name == "db" {
+		i.stmts = append(i.stmts, Stmt{Type: "open_empty_db", TestName: i.curTest})
+		return
 	}
-	// The open target: only the URI's PATH PART feeds the deletedFiles
-	// lifecycle lookup (forcedelete test.db → `sqlite3 db test.db` must
-	// reopen).
-	uri := ""
-	path := filename
+	i.stmts = append(i.stmts, Stmt{Type: "open_named_db", SQL: filename, Database: name, TestName: i.curTest})
+}
+
+// sqlite3OpenPath splits a `file:` URI into the intact URI and the cleaned
+// path part used for the deletedFiles lifecycle lookup.
+func sqlite3OpenPath(filename string) (uri, path string) {
+	path = filename
 	if strings.HasPrefix(filename, "file:") {
 		uri = filename
 		path = strings.TrimPrefix(path, "file:")
@@ -2049,32 +2051,27 @@ func commandSQLite3(i *Interp, rawWords []rawWord, args []string, localVars map[
 			path = path[:n]
 		}
 	}
-	path = filepath.Clean(path)
+	return uri, filepath.Clean(path)
+}
+
+// captureSQLite3Open emits the reopen or named-open statement. A file: URI
+// stays intact (frigolite.Open parses mode=..., cache=... and vfs=... itself);
+// only the path part is used for the lifecycle-file lookup.
+func (i *Interp) captureSQLite3Open(name, filename, uri, path string) {
 	if name == "db" && i.deletedFiles[path] {
-		// The deletedFiles branch models the harness's LIFECYCLE file: the
-		// reopen targets the fixture basename (8_3_names's
-		// `forcedelete test.db; sqlite3 db file:./test.db?8_3_names=1`
-		// reopens the lifecycle test.db — the VFS query is a compile-time
-		// feature the harness does not model).
 		delete(i.deletedFiles, path)
 		i.stmts = append(i.stmts, Stmt{Type: "reopen_db", SQL: filepath.Base(path), VFS: i.pendingVFS, ReadOnly: i.pendingReadOnly, TestName: i.curTest})
-		return nil
+		return
 	}
-	// The normal branch: a `file:` URI stays INTACT (the engine's Open
-	// parses mode=memory / cache=shared / vfs=memdb URIs itself —
-	// frigolite.Open's sharedMemURI / memdbName routing — and collapsing
-	// `file:?mode=memory&cache=shared` to the cleaned empty path "."
-	// turned pager1-37.1's shared-memory open into a directory open).
 	openTarget := filepath.Base(path)
 	if uri != "" {
 		openTarget = uri
 	}
 	if name == "db" {
 		i.stmts = append(i.stmts, Stmt{Type: "reopen_db", SQL: openTarget, VFS: i.pendingVFS, ReadOnly: i.pendingReadOnly, TestName: i.curTest})
-	} else {
-		i.stmts = append(i.stmts, Stmt{Type: "open_named_db", SQL: filename, Database: name, VFS: i.pendingVFS, ReadOnly: i.pendingReadOnly, TestName: i.curTest})
+		return
 	}
-	return nil
+	i.stmts = append(i.stmts, Stmt{Type: "open_named_db", SQL: filename, Database: name, VFS: i.pendingVFS, ReadOnly: i.pendingReadOnly, TestName: i.curTest})
 }
 
 // commandDBReadonly captures `sqlite3_db_readonly db NAME` (pager1-4.8.x):
