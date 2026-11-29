@@ -11,7 +11,6 @@ gocyclo	16	execddl	renamedColumnInUpdateFromSubquery	./internal/execddl/alter_re
 gocyclo	18	execddl	(*DDLExecutor).execCreateTrigger	./internal/execddl/ddl_trigger.go
 gocyclo	16	execddl	(*DDLExecutor).execCreateVirtualTable	./internal/execddl/ddl_vtab.go
 gocyclo	16	execdml	(*DMLExecutor).execDeleteInner	./internal/execdml/delete.go
-gocyclo	20	execdml	(*DMLExecutor).indexConflictEntry	./internal/execdml/dml_corrupt.go
 gocyclo	17	execdml	(*DMLExecutor).execInsertInnerBody	./internal/execdml/insert_core.go
 gocyclo	18	execdml	(*DMLExecutor).insertRowSh	./internal/execdml/insert_row.go
 gocyclo	16	execdml	(*DMLExecutor).extractEquality	./internal/execdml/or.go

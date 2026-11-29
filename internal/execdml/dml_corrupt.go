@@ -47,53 +47,75 @@ func (e *DMLExecutor) indexConflictEntry(tableName, indexName string, colDefs []
 			return 0, nil, false, false
 		}
 	}
-	var def *indexDef
-	for _, cand := range e.allTableIndexes(tableName) {
-		if cand.Name == indexName {
-			c := cand
-			def = &c
-			break
-		}
-	}
+	def := e.tableIndexDef(tableName, indexName)
 	if def == nil || def.RootPage == 0 {
 		return 0, nil, false, true
 	}
+	values, found, errFallback := e.seekIndexConflictValues(def, colDefs, key)
+	if !found {
+		return 0, nil, false, errFallback
+	}
+	return indexConflictValues(values, len(key), withoutRowid)
+}
+
+// tableIndexDef finds an index by name among the table's indexes. The
+// returned def is a copy, matching the caller's original local snapshot.
+func (e *DMLExecutor) tableIndexDef(tableName, indexName string) *indexDef {
+	for _, cand := range e.allTableIndexes(tableName) {
+		if cand.Name == indexName {
+			c := cand
+			return &c
+		}
+	}
+	return nil
+}
+
+// seekIndexConflictValues seeks the index key and returns the matching
+// record's values. found reports an equal entry; errFallback marks an
+// unresolvable index or decode anomaly.
+func (e *DMLExecutor) seekIndexConflictValues(def *indexDef, colDefs []sql.ColumnDef, key []interface{}) ([]interface{}, bool, bool) {
 	ki := e.ikiKeyInfo(*def, colDefs, e.collationLookup())
 	if ki == nil {
-		return 0, nil, false, true
+		return nil, false, true
 	}
 	tree := btree.NewBTree(def.Ctx.Pager, def.RootPage, false)
 	defer tree.Close()
 	e.ikiOrder(tree, *def, colDefs, e.collationLookup())
 	cursor, err := tree.OpenCursorAtRoot()
 	if err != nil {
-		return 0, nil, false, true
+		return nil, false, true
 	}
 	found, err := cursor.SeekIndexKey(btree.NewUnpackedIndexKey(ki, key))
 	if err != nil {
-		return 0, nil, false, true
+		return nil, false, true
 	}
 	if !found {
-		return 0, nil, false, false
+		return nil, false, false
 	}
 	cell, err := cursor.ReadCell()
 	if err != nil || cell == nil {
-		return 0, nil, false, true
+		return nil, false, true
 	}
 	rec, err := storage.DecodeRecord(cell.Payload)
 	if err != nil || rec == nil || len(rec.Values) == 0 {
-		return 0, nil, false, true
+		return nil, false, true
 	}
+	return rec.Values, true, false
+}
+
+// indexConflictValues extracts the rowid or WITHOUT ROWID tail from an index
+// entry. A too-short tail or a non-integer rowid is an unresolvable entry.
+func indexConflictValues(values []interface{}, keyLen int, withoutRowid bool) (int64, []interface{}, bool, bool) {
 	if withoutRowid {
 		// The tail must hold at least one field beyond the key (a record no
 		// longer than the key cannot be a [key..., PK...] entry of this
 		// index — an unresolvable entry keeps the scan verdict).
-		if len(rec.Values) <= len(key) {
+		if len(values) <= keyLen {
 			return 0, nil, false, true
 		}
-		return 0, rec.Values, true, false
+		return 0, values, true, false
 	}
-	rid, isInt := rec.Values[len(rec.Values)-1].(int64)
+	rid, isInt := values[len(values)-1].(int64)
 	if !isInt {
 		return 0, nil, false, true
 	}
