@@ -110,13 +110,7 @@ func parseRecordSerialTypesOffsetsInto(payload []byte, serialTypes []uint64, off
 		return nil, nil, 0, fmt.Errorf("database disk image is malformed")
 	}
 	pos := 0
-	var hdrSize uint64
-	var n int
-	if b := payload[0]; b < 0x80 {
-		hdrSize, n = uint64(b), 1
-	} else {
-		hdrSize, n = util.GetVarint(payload)
-	}
+	hdrSize, n := recordHeaderVarint(payload)
 	pos += n
 	hdrEnd := int(hdrSize)
 	if hdrEnd < pos || hdrEnd > len(payload) {
@@ -138,26 +132,38 @@ func parseRecordSerialTypesOffsetsInto(payload []byte, serialTypes []uint64, off
 			// unreachable (start -1), like the generic walk's error.
 			continue
 		}
-		switch {
-		case st == storage.SerialNull || st == storage.SerialZero || st == storage.SerialOne:
-			// zero-length value (0, 8, 9)
-		case st <= storage.SerialInt32: // 1..4 → len st
-			rel += int32(st)
-		case st == storage.SerialInt48:
-			rel += 6
-		case st <= storage.SerialFloat: // int64 (6) and float (7) → 8
-			rel += 8
-		case st < storage.SerialMin:
-			// 10/11 are reserved: no length exists, so this slot's END and
-			// every later span become unreachable (the generic walk errors
-			// resolveSlot the same way).
-			rel = -1
-		default:
-			rel += int32((st - 12) >> 1)
-		}
+		rel = recordSerialSpan(st, rel)
 	}
 	offs = append(offs, rel)
 	return serialTypes, offs, pos, nil
+}
+
+// recordHeaderVarint reads the header-size varint at the start of a record.
+func recordHeaderVarint(payload []byte) (hdrSize uint64, n int) {
+	if b := payload[0]; b < 0x80 {
+		return uint64(b), 1
+	}
+	return util.GetVarint(payload)
+}
+
+// recordSerialSpan advances the running body offset by one serial type's
+// payload length. Reserved types 10/11 poison the offset with -1 so every
+// later span stays unreachable, matching the generic walk's resolveSlot error.
+func recordSerialSpan(st uint64, rel int32) int32 {
+	switch {
+	case st == storage.SerialNull || st == storage.SerialZero || st == storage.SerialOne:
+		return rel // zero-length value (0, 8, 9)
+	case st <= storage.SerialInt32: // 1..4 -> len st
+		return rel + int32(st)
+	case st == storage.SerialInt48:
+		return rel + 6
+	case st <= storage.SerialFloat: // int64 (6) and float (7) -> 8
+		return rel + 8
+	case st < storage.SerialMin:
+		return -1 // 10/11 are reserved: no length exists
+	default:
+		return rel + int32((st-12)>>1)
+	}
 }
 
 // appendScanStarValues appends the active (non-dropped) column values of a
