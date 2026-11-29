@@ -27,11 +27,7 @@ import (
 // execSelectJoins (the join rebuilds output rows from the maps); false
 // keeps the regular table scan.
 func (e *SelectEngine) joinBaseScanRows(s *sql.SelectStmt, tableEntry *schema.Entry, dbCtx *DatabaseContext, colDefs []sql.ColumnDef, tree *btree.BTree, feed *simpleAggFeed) ([][]interface{}, []RowMap, bool, error) {
-	if len(s.Joins) == 0 || s.From.Name == "" || s.From.Subquery != nil ||
-		s.From.EmptyName || s.From.NotIndexed || s.From.IndexedBy != "" ||
-		IsSchemaTable(tableEntry.Name) || tableEntry.RootPage == 0 ||
-		e.ctx.TableIsWithoutRowidEntry(tableEntry) || feed != nil ||
-		e.outerRow != nil || len(e.OuterRows()) > 0 || e.ctx.ReverseUnordered() {
+	if !e.joinBaseStatementEligible(s, feed) || !e.joinBaseEntryEligible(tableEntry) {
 		return nil, nil, false, nil
 	}
 	where := e.joinTableOnlyConjuncts(s, tableEntry, colDefs)
@@ -51,62 +47,89 @@ func (e *SelectEngine) joinBaseScanRows(s *sql.SelectStmt, tableEntry *schema.En
 	e.forceScanRowMaps = true
 	defer func() { e.forceScanRowMaps = prev }()
 
-	// The OR-branch row source (where.c's MULTI-INDEX OR loop): the
-	// FROM-only conjunct view's top-level OR plans as per-branch index
-	// seeks — every branch must find an index (an unindexed arm voids the
-	// plan exactly like C's no-OR-loop rule, where8-3.9's c='IX' arm). The
-	// rows come out in branch scan order and the FULLSCAN_STEP counter
-	// stays silent (the branch seeks never count). The base OR loop never
-	// delivers an ORDER BY (C's u.btree.pIndex==0 rule in
-	// wherePathSatisfiesOrderBy) — the sorter stays.
-	if !s.Distinct && len(s.GroupBy) == 0 {
-		rows, maps, routed, rerr := e.routeJoinBaseOrPlan(&bs, tableEntry, dbCtx, colDefs)
-		if rerr != nil {
-			return nil, nil, true, rerr
-		}
-		if routed {
-			e.joinBaseLoop = &joinDeliveryLoop{orLoop: true, real: tableEntry.Name,
-				withoutRowid: e.operandIsWithoutRowid(tableEntry.Name)}
-			return rows, maps, true, nil
-		}
+	rows, maps, routed, err := e.joinBaseORPlan(s, &bs, tableEntry, dbCtx, colDefs)
+	if err != nil || routed {
+		return rows, maps, routed, err
 	}
-
-	rows, maps, handled := e.selectRowidSeekRows(&bs, tableEntry, colDefs, tree, nil)
+	rows, maps, handled := e.joinBaseRowidSeek(&bs, tableEntry, colDefs, tree)
 	if handled {
-		// The point-lookup rowid seek: at most one row (C's WHERE_ONEROW).
-		e.joinBaseLoop = &joinDeliveryLoop{kind: loopIPK, oneRow: true, real: tableEntry.Name}
 		return rows, maps, true, nil
 	}
-	rows, maps, handled, err := e.selectIndexSeekRows(&bs, tableEntry, dbCtx, colDefs, tree, nil)
-	if err != nil {
-		return nil, nil, true, err
+	rows, maps, handled, err = e.joinBaseIndexSeek(s, &bs, where, tableEntry, dbCtx, colDefs, tree)
+	if err != nil || handled {
+		return rows, maps, handled, err
 	}
-	if handled {
-		// The index seek: the rows arrive in the seek's index order within
-		// the equality/range bounds (C's SEARCH loop).
-		e.joinBaseLoop = &joinDeliveryLoop{kind: loopIndex, seek: true,
-			real: tableEntry.Name, withoutRowid: e.operandIsWithoutRowid(tableEntry.Name)}
-		if loop := e.scanLoopForQuery(queryTableFromRef(s.From), &bs, false); loop.kind == loopIndex {
-			e.joinBaseLoop.idx = loop.token
-			e.joinBaseLoop.nEq = e.indexEqPrefixLen(queryTableFromRef(s.From), loop.token, where)
-		}
-		return rows, maps, true, nil
-	}
-	// No seek survived: the ORDER-BY-serving index walk is the remaining
-	// candidate (scanLoopForQuery's loopNone fallback — where.c prices the
-	// sorter into every non-delivering loop, so a walk that delivers the
-	// order wins over the scan+sort shape).
 	rows, maps, handled, walkErr := e.joinBaseOrderIndexWalk(s, bs, where, tableEntry, dbCtx, colDefs, tree)
-	if walkErr != nil {
-		return nil, nil, true, walkErr
-	}
-	if handled {
-		return rows, maps, true, nil
+	if walkErr != nil || handled {
+		return rows, maps, handled, walkErr
 	}
 	// The plain table scan (C's Case 6 loop): rowid order.
 	e.joinBaseLoop = &joinDeliveryLoop{kind: loopNone, real: tableEntry.Name,
 		withoutRowid: e.operandIsWithoutRowid(tableEntry.Name)}
 	return nil, nil, false, nil
+}
+
+// joinBaseStatementEligible gates out FROM shapes whose loop is owned by a
+// subquery, an explicit index choice, an outer row source, or the reverse
+// unordered path.
+func (e *SelectEngine) joinBaseStatementEligible(s *sql.SelectStmt, feed *simpleAggFeed) bool {
+	return len(s.Joins) > 0 && s.From.Name != "" && s.From.Subquery == nil &&
+		!s.From.EmptyName && !s.From.NotIndexed && s.From.IndexedBy == "" &&
+		feed == nil && e.outerRow == nil && len(e.OuterRows()) == 0 && !e.ctx.ReverseUnordered()
+}
+
+// joinBaseEntryEligible gates out schema tables and entries with no real b-tree.
+func (e *SelectEngine) joinBaseEntryEligible(tableEntry *schema.Entry) bool {
+	return !IsSchemaTable(tableEntry.Name) && tableEntry.RootPage != 0 &&
+		!e.ctx.TableIsWithoutRowidEntry(tableEntry)
+}
+
+// joinBaseORPlan routes the FROM-only OR plan (where.c's MULTI-INDEX OR loop).
+// Its rows emerge in branch order, the FULLSCAN_STEP counter stays silent and
+// the sorter keeps the ORDER BY (C's u.btree.pIndex==0 rule).
+func (e *SelectEngine) joinBaseORPlan(s *sql.SelectStmt, bs *sql.SelectStmt, tableEntry *schema.Entry, dbCtx *DatabaseContext, colDefs []sql.ColumnDef) ([][]interface{}, []RowMap, bool, error) {
+	if s.Distinct || len(s.GroupBy) > 0 {
+		return nil, nil, false, nil
+	}
+	rows, maps, routed, rerr := e.routeJoinBaseOrPlan(bs, tableEntry, dbCtx, colDefs)
+	if rerr != nil {
+		return nil, nil, true, rerr
+	}
+	if !routed {
+		return nil, nil, false, nil
+	}
+	e.joinBaseLoop = &joinDeliveryLoop{orLoop: true, real: tableEntry.Name,
+		withoutRowid: e.operandIsWithoutRowid(tableEntry.Name)}
+	return rows, maps, true, nil
+}
+
+// joinBaseRowidSeek runs the point-lookup rowid loop and records its one-row
+// loop pick when it handles the statement.
+func (e *SelectEngine) joinBaseRowidSeek(bs *sql.SelectStmt, tableEntry *schema.Entry, colDefs []sql.ColumnDef, tree *btree.BTree) ([][]interface{}, []RowMap, bool) {
+	rows, maps, handled := e.selectRowidSeekRows(bs, tableEntry, colDefs, tree, nil)
+	if handled {
+		e.joinBaseLoop = &joinDeliveryLoop{kind: loopIPK, oneRow: true, real: tableEntry.Name}
+	}
+	return rows, maps, handled
+}
+
+// joinBaseIndexSeek runs the secondary-index seek and records its index/eq-
+// prefix pick for the delivery analysis when it handles the statement.
+func (e *SelectEngine) joinBaseIndexSeek(s *sql.SelectStmt, bs *sql.SelectStmt, where sql.Expr, tableEntry *schema.Entry, dbCtx *DatabaseContext, colDefs []sql.ColumnDef, tree *btree.BTree) ([][]interface{}, []RowMap, bool, error) {
+	rows, maps, handled, err := e.selectIndexSeekRows(bs, tableEntry, dbCtx, colDefs, tree, nil)
+	if err != nil {
+		return nil, nil, true, err
+	}
+	if !handled {
+		return rows, maps, false, nil
+	}
+	e.joinBaseLoop = &joinDeliveryLoop{kind: loopIndex, seek: true,
+		real: tableEntry.Name, withoutRowid: e.operandIsWithoutRowid(tableEntry.Name)}
+	if loop := e.scanLoopForQuery(queryTableFromRef(s.From), bs, false); loop.kind == loopIndex {
+		e.joinBaseLoop.idx = loop.token
+		e.joinBaseLoop.nEq = e.indexEqPrefixLen(queryTableFromRef(s.From), loop.token, where)
+	}
+	return rows, maps, true, nil
 }
 
 // joinBaseOrderIndexWalk runs the ORDER-BY-serving unconstrained index walk
