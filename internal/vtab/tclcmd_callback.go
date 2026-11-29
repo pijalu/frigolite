@@ -31,31 +31,14 @@ func moduleCommandWords(argument string) []string {
 		c := argument[i]
 		switch {
 		case depth > 0:
-			if c == '{' {
-				depth++
-			} else if c == '}' {
-				depth--
-			}
-			if depth > 0 {
-				cur.WriteByte(c)
-			} else {
-				flush()
-			}
+			depth = moduleBracedWordStep(c, depth, &cur, flush)
 		case c == '{':
 			depth++
 			inWord = true
 		case c == '"' || c == '\'':
-			q := c
 			inWord = true
-			cur.WriteByte(c)
-			for i+1 < len(argument) {
-				i++
-				cur.WriteByte(argument[i])
-				if argument[i] == q {
-					break
-				}
-			}
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i = copyModuleQuotedWord(argument, i, c, &cur)
+		case isModuleWordSpace(c):
 			flush()
 		default:
 			inWord = true
@@ -64,6 +47,42 @@ func moduleCommandWords(argument string) []string {
 	}
 	flush()
 	return words
+}
+
+// moduleBracedWordStep consumes one byte inside a braced span, returning the
+// new nesting depth. Closing the outermost brace flushes the whole span as a
+// single word.
+func moduleBracedWordStep(c byte, depth int, cur *strings.Builder, flush func()) int {
+	if c == '{' {
+		depth++
+	} else if c == '}' {
+		depth--
+	}
+	if depth > 0 {
+		cur.WriteByte(c)
+	} else {
+		flush()
+	}
+	return depth
+}
+
+// copyModuleQuotedWord copies a quoted word (including its opening quote and
+// the closing one) and returns the index of the final byte.
+func copyModuleQuotedWord(argument string, i int, quote byte, cur *strings.Builder) int {
+	cur.WriteByte(quote)
+	for i+1 < len(argument) {
+		i++
+		cur.WriteByte(argument[i])
+		if argument[i] == quote {
+			break
+		}
+	}
+	return i
+}
+
+// isModuleWordSpace reports whether c is a TCL word separator.
+func isModuleWordSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
 func (v *tclCmdVTab) BestIndexPlan(info *IndexInfo) error {
