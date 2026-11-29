@@ -354,72 +354,21 @@ func Open(path string) (*DB, error) {
 	} else if name != "" {
 		return newDBOverPager(pager.OpenInMemory(pager.DefaultPageSize), path)
 	}
-	path = normalizeURIPath(path)
-	// Canonicalize the filesystem path the way SQLite's unix VFS does in
-	// xFullPathname (os_unix.c unixFullPathname): collapse ".", "..",
-	// duplicate and trailing slashes lexically BEFORE opening. The canonical
-	// form is both the open target and the cross-connection lock key, so two
-	// connections spelling the same file differently share lock state
-	// (lock3-1.1's messy path opens ./test.db).
-	if path != "" && path != ":memory:" {
-		path = filepath.Clean(path)
+	pg, path, err := openPagerForPath(path)
+	if err != nil {
+		return nil, err
 	}
-	var pg *pager.Pager
-	var err error
-
-	if path == "" || path == ":memory:" {
-		pg = pager.OpenInMemory(pager.DefaultPageSize)
-	} else {
-		pg, err = pager.Open(path, pager.DefaultPageSize)
-		if err != nil {
-			return nil, fmt.Errorf("frigolite: open: %w", err)
-		}
-	}
-
 	db, err := newDBOverPager(pg, path)
 	if err != nil {
 		return nil, err
 	}
-
-	// Shared-cache membership (C sets db->sharable at open when
-	// sqlite3GlobalConfig.sharedCacheEnabled was on): the connection joins
-	// its main file's shared-cache group — btree.c table locks and the
-	// unlock-notify graph apply between the group's members. The group
-	// tracks the coordination state; the page data itself coordinates
-	// through the existing external-modification machinery (a shared cache
-	// still serves each connection its own committed read snapshot).
-	if path != "" && path != ":memory:" && lockreg.Global.SharedCacheEnabled() {
-		db.engine.SetSharable(true)
-	}
-
-	// For a database that was EMPTY at open, pager.c lazy creation applies:
-	// do not write the Init-time schema page to disk (opening — even
-	// followed by close — must leave a 0-byte file untouched). Drop the
-	// dirty flags instead; the in-memory page keeps the connection usable
-	// and the first real write flushes it. A non-empty file has no
-	// Init-time allocation, but flushing normalizes any leftover state so a
-	// second connection's external-modification detection works.
-	// Enable external-modification detection for file-based databases so a
-	// second connection to the same file observes writes made by the first
-	// (SQLite re-reads the schema when another connection commits). In-memory
-	// databases have no file to watch.
-	if path != "" && path != ":memory:" {
-		if pg.OpenedEmpty() {
-			pg.MarkClean()
-		} else {
-			_ = pg.Flush()
-		}
-		db.engine.SetTrackExternalModForMain(true)
-	}
-
+	finishFileOpenSetup(db, pg, path)
 	// sqlite_stat1/sqlite_stat4 are created lazily by ANALYZE (execAnalyze),
 	// matching SQLite: they only appear in sqlite_master after ANALYZE runs.
 	// (Do NOT call InitStatTable here — that would expose the stat tables to
 	// `SELECT * FROM sqlite_master` before any ANALYZE.)
-
 	return db, nil
 }
-
 // normalizeURIPath reduces a SQLite URI filename to its real filesystem path:
 // strips a leading "file:" prefix and any "?query" (or "#fragment")
 // suffix. Non-URI paths pass through unchanged.
