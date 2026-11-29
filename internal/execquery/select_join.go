@@ -256,49 +256,60 @@ func (e *SelectEngine) runJoinNestedLoop(
 ) []RowMap {
 	var combinedMaps []RowMap
 	swapJoin := corrLeftIdx == nil && e.shouldSwapCommaJoin(s, join, lastTableName, tableName)
-	// A delivered ORDER BY claim owns the loop order (where.c's solver kept
-	// the base's ORDER-BY-delivering loop outer — where-6.15): the swap
-	// would put a non-delivering table outer and destroy the claimed order.
 	if swapJoin && e.joinDelivery != nil && e.joinDelivery.delivered {
 		swapJoin = false
 	}
 	if swapJoin {
-		for _, rightMap := range rightMaps {
-			for _, leftMap := range currentMaps {
-				combinedMaps = append(combinedMaps, e.buildCombinedRowMap(leftMap, rightMap, tableName, lastTableName))
-			}
-		}
-		return combinedMaps
+		return e.swappedJoinMaps(currentMaps, rightMaps, tableName, lastTableName)
 	}
-	// The OR-branch row source (where.c's Case 5 OR loop for this operand):
-	// per outer row the arms run in order over the right rows (C's RowSet
-	// dedup by right-row identity), the ON's remaining conjuncts still
-	// filtering each candidate.
 	orArms := e.joinInnerOrArms(s, join, currentDefs, rightDefs, lastTableName, tableName)
 	for leftIdx, leftMap := range currentMaps {
-		effectiveJoin := join
-		if effectiveOn != join.On {
-			effectiveJoin.On = effectiveOn
-		}
-		rowRightMaps, rowCorrLeft := selectCorrelatedRightMaps(rightMaps, corrLeftIdx, leftIdx)
-		if orArms != nil && rowCorrLeft == nil && !isRightOrFull {
-			// RIGHT/FULL joins keep the pass out: their unmatched-right
-			// tracking needs the full right-map sweep the pass replaces.
-			matched := e.orArmJoinRows(leftMap, rightMaps, orArms, effectiveOn, &combinedMaps, lastTableName, tableName)
-			if !matched && (joinTypeHas(join.JoinType, "LEFT") || joinTypeHas(join.JoinType, "FULL")) {
-				combinedMaps = append(combinedMaps, e.buildLeftJoinRow(leftMap, rightDefs, tableName, leftName))
-			}
-			continue
-		}
-		matched := e.processJoinRowTrackingRight(
-			leftMap, rowRightMaps, &combinedMaps, lastTableName, tableName, effectiveJoin,
-			rightDefs, autoIndex,
-			isRightOrFull, matchedRight, leftIdx, rowCorrLeft)
-		if !matched && (joinTypeHas(join.JoinType, "LEFT") || joinTypeHas(join.JoinType, "FULL")) {
-			combinedMaps = append(combinedMaps, e.buildLeftJoinRow(leftMap, rightDefs, tableName, leftName))
-		}
+		e.runJoinNestedLeftRow(leftIdx, leftMap, rightMaps, corrLeftIdx, orArms, join, effectiveOn,
+			autoIndex, rightDefs, isRightOrFull, matchedRight, lastTableName, tableName, leftName, &combinedMaps)
 	}
 	return combinedMaps
+}
+
+// swappedJoinMaps emits a comma join with the right operand as the outer loop.
+func (e *SelectEngine) swappedJoinMaps(currentMaps, rightMaps []RowMap, tableName, lastTableName string) []RowMap {
+	var combined []RowMap
+	for _, rightMap := range rightMaps {
+		for _, leftMap := range currentMaps {
+			combined = append(combined, e.buildCombinedRowMap(leftMap, rightMap, tableName, lastTableName))
+		}
+	}
+	return combined
+}
+
+// runJoinNestedLeftRow joins one left row, using the OR-arm pass only when it
+// can replace the full right sweep (RIGHT/FULL tracking needs that sweep).
+func (e *SelectEngine) runJoinNestedLeftRow(
+	leftIdx int, leftMap RowMap, rightMaps []RowMap, corrLeftIdx []int, orArms []sql.Expr,
+	join sql.JoinClause, effectiveOn sql.Expr, autoIndex map[interface{}][]joinIndexEntry,
+	rightDefs []sql.ColumnDef, isRightOrFull bool, matchedRight []bool,
+	lastTableName, tableName, leftName string, combinedMaps *[]RowMap,
+) {
+	effectiveJoin := join
+	if effectiveOn != join.On {
+		effectiveJoin.On = effectiveOn
+	}
+	rowRightMaps, rowCorrLeft := selectCorrelatedRightMaps(rightMaps, corrLeftIdx, leftIdx)
+	if orArms != nil && rowCorrLeft == nil && !isRightOrFull {
+		matched := e.orArmJoinRows(leftMap, rightMaps, orArms, effectiveOn, combinedMaps, lastTableName, tableName)
+		e.appendUnmatchedLeftJoin(matched, join.JoinType, leftMap, rightDefs, tableName, leftName, combinedMaps)
+		return
+	}
+	matched := e.processJoinRowTrackingRight(
+		leftMap, rowRightMaps, combinedMaps, lastTableName, tableName, effectiveJoin,
+		rightDefs, autoIndex, isRightOrFull, matchedRight, leftIdx, rowCorrLeft)
+	e.appendUnmatchedLeftJoin(matched, join.JoinType, leftMap, rightDefs, tableName, leftName, combinedMaps)
+}
+
+// appendUnmatchedLeftJoin NULL-pads an unmatched left row for LEFT/FULL joins.
+func (e *SelectEngine) appendUnmatchedLeftJoin(matched bool, joinType string, leftMap RowMap, rightDefs []sql.ColumnDef, tableName, leftName string, combinedMaps *[]RowMap) {
+	if !matched && (joinTypeHas(joinType, "LEFT") || joinTypeHas(joinType, "FULL")) {
+		*combinedMaps = append(*combinedMaps, e.buildLeftJoinRow(leftMap, rightDefs, tableName, leftName))
+	}
 }
 
 // emptyJoinShortCircuit
