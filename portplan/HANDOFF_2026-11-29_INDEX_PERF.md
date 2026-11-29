@@ -1,6 +1,6 @@
-# Handover 2026-11-29 — index/scan perf unit opened, freelist lever landed
+# Handover 2026-11-29 — index/scan perf unit, levers 1-2 landed
 
-## State: MID-UNIT (lever 1 of 5 landed; levers 2–5 remain)
+## State: MID-UNIT (levers 1-2 of 5 landed; levers 3-5 remain)
 
 Plan: **[portplan/PLAN_2026-11-29_INDEX_PERF.md](portplan/PLAN_2026-11-29_INDEX_PERF.md)**
 — the fresh paired measurements, per-phase profile evidence, and the ranked
@@ -37,8 +37,15 @@ lever list. Everything below references it.
    Unit pins: `TestFreelistSetTracksMutations`,
    `TestFreelistSetSnapshotRestoreInvalidates`,
    `TestFreelistSetZeroChainInvalidates`.
+7. **Lever 2 LANDED (1cc36bcd0)**: count walk parses each page fresh into
+   a stack-local `storage.BTreePage` (`storage.ParsePageInto` — the same
+   parse the memo's miss path runs) instead of consulting `ParsedBTree`,
+   whose hit path re-compared the header span (`bytes.Equal` = 31.8% of
+   the phase's samples) + canary per page. Same validation/errors/order.
+   Phase-isolated A/B: 1.486B → 1.825B rows/s = **1.23×** (median of 2
+   alternating rounds); full coverage gate NEW=0 at 67.9%.
 
-## Verification evidence (lever 1)
+## Verification evidence (levers 1-2)
 
 - Byte-identical A/B: deterministic 5000-row seed + 30k mixed ops over
   int/text/DESC-real indexes + an auto_vacuum table with t4 drain/refill
@@ -55,18 +62,20 @@ lever list. Everything below references it.
 - `go build ./...`, vet, staticcheck (internal/pager), package tests
   (pager/btree/storage), SOLID all green.
 
-## Restart point: lever 2 — count-star's per-page visit cost
+## Restart point: lever 3 — indexed-update per-statement planning
 
-`BTree.CountEntries` (the sqlite3BtreeCount port) is 83% of count-star,
-but each page costs ~380ns (ReadPage mutex+map → ParsedBTree memo hit with
-bytes.Equal over the header span + the parsedMatchesSnapshot canary
-re-derive → per-child CellPointer) vs SQLite's ~36ns cached-MemPage walk.
-The 10.6× count-star gap is this per-page cost, not the algorithm. Options
-(rank: measure first): keep a cursor across pages like C's
-sqlite3BtreeCount; or a cheaper memo-hit path for header-only reads.
-Before editing: re-profile with the committed harness
-(`ONLYPHASE=count-star CPUPROFILE=... MEMPROFILE=... go run . -index
--scan-passes 100000 -reps 1`) and pin the per-page breakdown.
+`collectUpdateChanges` is 58% of the indexed-update engine window
+(`/tmp/pp3/indexed-update.cpu.prof`, or re-profile with the committed
+harness: `ONLYPHASE=indexed-update CPUPROFILE=... MEMPROFILE=... go run .
+-index -reps 1 -rows 50000 -point-ops 1000000` — fresh table, real seeks).
+Inside it: `planUpdateSeek` → `seekCandidateRowIDs` 0.82s + row-id maps
+(`seekUpdateChangesMaps`), and per-statement `strings.ToUpper` from
+`planUpdateSeek` / `indexColumnListText` / `parseIndexKeyCols` /
+`parseIndexKeySortFlags`. The 11-26 unit precomputed `indexDef.KeyColls`
+but only migrated the `seekIndexFor` caller; migrate the remaining callers
+onto the existing fingerprint-guarded cache (general mechanism,
+plan/GUIDELINES.md §1j) and remove the per-statement candidate re-scan.
+Gap at HEAD: 3.3× vs sqlite (125k → 418k ops/s, full-run shape).
 
 ## Then
 
@@ -76,6 +85,10 @@ Before editing: re-profile with the committed harness
   engine, `pp3/indexed-update.cpu.prof`).
 - Lever 4 (indexed-select): memoize the remaining `selectIndexSeekPlanFor`
   work (22% of engine; allocation-lean already at 62 allocs/stmt).
+- Residual count-star headroom (6.4× vs sqlite after lever 2) needs a
+  cursor-walk count (C's parent-stack shape, direct page refs instead of
+  per-page map lookups) — bigger btree change, plan it as its own slice
+  if pursued.
 - Lever 5 (group-by, insert): `evalAggregatesGroupBy` 62% of engine and
   `InsertCell` ~50% need deeper attribution before planning.
 
