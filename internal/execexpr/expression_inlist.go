@@ -542,24 +542,38 @@ func numericFromText(s string) interface{} {
 // negative (SMALLEST_INT64); positive 2^63 is the return-3 special case the
 // `<= 1` test rejects.
 func atoi64Prefix(s string) (int64, bool) {
-	z := strings.TrimLeft(s, " \t\n\v\f\r")
-	neg := false
-	if len(z) > 0 && (z[0] == '-' || z[0] == '+') {
-		neg = z[0] == '-'
-		z = z[1:]
+	z, neg := atoi64Sign(s)
+	digits := atoi64DigitPrefix(z)
+	if digits == "" {
+		// No digits (or only zeros): the C returns 0 with code <= 1.
+		return 0, true
 	}
+	return atoi64Magnitude(digits, neg)
+}
+
+// atoi64Sign trims leading whitespace and consumes an optional sign.
+func atoi64Sign(s string) (rest string, neg bool) {
+	rest = strings.TrimLeft(s, " \t\n\v\f\r")
+	if len(rest) > 0 && (rest[0] == '-' || rest[0] == '+') {
+		neg = rest[0] == '-'
+		rest = rest[1:]
+	}
+	return rest, neg
+}
+
+// atoi64DigitPrefix returns the leading decimal digit run with leading zeros
+// removed. Trailing junk is deliberately ignored (sqlite3Atoi64's prefix rule).
+func atoi64DigitPrefix(z string) string {
 	i := 0
 	for i < len(z) && z[i] >= '0' && z[i] <= '9' {
 		i++
 	}
-	if i == 0 {
-		// No digits: the C returns -1 (still <= 1) with the value 0.
-		return 0, true
-	}
-	digits := strings.TrimLeft(z[:i], "0")
-	if digits == "" {
-		return 0, true
-	}
+	return strings.TrimLeft(z[:i], "0")
+}
+
+// atoi64Magnitude applies SQLite's int64 boundary rule: 2^63 is representable
+// only as the negative SMALLEST_INT64; larger magnitudes overflow.
+func atoi64Magnitude(digits string, neg bool) (int64, bool) {
 	if len(digits) > 19 || (len(digits) == 19 && digits > "9223372036854775808") {
 		return math.MaxInt64, false
 	}
