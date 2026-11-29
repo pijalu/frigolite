@@ -110,6 +110,8 @@ func (t *BTree) SetIndexKeyInfo(ki *KeyInfo, lookup CollationLookup) {
 	t.keyCompare = func(a, b []byte) int {
 		return RecordPayloadCompare(a, b, ki, lookup)
 	}
+	t.keyInfo = ki
+	t.keyLookup = lookup
 }
 
 // RecordPayloadCompare orders two packed index payloads under ki: a

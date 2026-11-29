@@ -180,7 +180,10 @@ func (e *DMLExecutor) deleteIndexCell(def indexDef, colDefs []sql.ColumnDef, tab
 	// comparator the insert side ordered the tree with — extended over the
 	// WR PK tail for WITHOUT ROWID tables.
 	e.installIndexWriteOrder(idxTree, def, colDefs, tableSQL, plan)
-	deleted, err := idxTree.DeleteIndexEntry(payload)
+	// The descent compares cells against the decoded old-row values in
+	// place (OP_IdxDelete's unpacked probe); the packed payload stays the
+	// byte-match target. Trees without a usable probe keep the packed seek.
+	deleted, err := idxTree.DeleteIndexEntryUnpacked(payload, indexValues)
 	if err != nil {
 		return err
 	}

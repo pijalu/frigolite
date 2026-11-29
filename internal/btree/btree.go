@@ -140,6 +140,11 @@ type BTree struct {
 	// once serial-type bytes differ, e.g. [2,3,1] vs [5,6,4]). Mirrors
 	// btree.c's unpacked-record comparison (sqlite3VdbeRecordCompare).
 	keyCompare func(a, b []byte) int
+	// keyInfo/keyLookup retain SetIndexKeyInfo's arguments so an unpacked
+	// probe (the delete maintenance's decoded old-row values) can descend
+	// with the same field/collation semantics the packed comparator uses.
+	keyInfo   *KeyInfo
+	keyLookup CollationLookup
 	isSchema   bool // true for the sqlite_schema btree (sqlite_schema's allocations bypass the freelist so the schema btree's pages don't take slots from the user-rootpage range; SQLite btree.c::btreeCreateTable uses meta[3] to track the highest rootpage and allocates rootpages at meta[3]+1)
 
 	// Statement-scoped cursor ownership. Cursors opened from this wrapper

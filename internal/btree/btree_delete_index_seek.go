@@ -26,6 +26,14 @@ import (
 // byte-exact leaf walk (the tree carries no value comparator, so the stored
 // order is unknown).
 func (t *BTree) deleteIndexEntryBySeek(target []byte) (deleted, handled bool, err error) {
+	return t.deleteIndexEntryBySeekCompare(target, t.indexTargetCompare(target))
+}
+
+// deleteIndexEntryBySeekCompare is deleteIndexEntryBySeek's descent body
+// with the cell comparison injected: the unpacked probe descends through
+// indexTargetCompareUnpacked and everything else (the byte-match gate, the
+// interior rule) is the packed path's own code.
+func (t *BTree) deleteIndexEntryBySeekCompare(target []byte, cmp indexCellCompare) (deleted, handled bool, err error) {
 	if t.keyCompare == nil || len(target) == 0 {
 		return false, false, nil
 	}
@@ -35,7 +43,7 @@ func (t *BTree) deleteIndexEntryBySeek(target []byte) (deleted, handled bool, er
 	if err != nil {
 		return false, false, err
 	}
-	found, err := c.indexLowerBoundScan(t.indexTargetCompare(target))
+	found, err := c.indexLowerBoundScan(cmp)
 	if err != nil {
 		return false, false, err
 	}
@@ -375,6 +383,47 @@ func (t *BTree) replaceInteriorCellRelocated(pg *pager.Page, page *storage.BTree
 		return false, err
 	}
 	return true, nil
+}
+
+// indexTargetCompareUnpacked descends comparing each cell against the
+// caller's decoded key values in place (indexUnpackedCompare), falling back
+// to the packed comparator per cell on any anomaly the in-place path does
+// not cover. The packed target rides along for that fallback and for the
+// caller's post-descent byte match.
+func (t *BTree) indexTargetCompareUnpacked(values []interface{}, packedTarget []byte) indexCellCompare {
+	ki, lookup := t.keyInfo, t.keyLookup
+	return func(data []byte, cellOff int, cellType storage.CellType) (int, error) {
+		var cell storage.Cell
+		if err := storage.DecodeCellInto(data, cellOff, cellType, int(t.usableSize), &cell); err != nil {
+			return 0, err
+		}
+		full, err := t.readOverflow(&cell)
+		if err != nil {
+			return 0, err
+		}
+		if rc, ok := indexUnpackedCompare(full.Payload, values, ki, lookup); ok {
+			return rc, nil
+		}
+		return t.compareKey(full.Payload, packedTarget), nil
+	}
+}
+
+// DeleteIndexEntryUnpacked is DeleteIndexEntry's unpacked-probe form: the
+// descent compares cells against the decoded old-row values in place (no
+// probe boxing, no cell-side decode boxing), then the same byte-match gate
+// hands anything the descent positioned imperfectly to the exact walk. The
+// packed path serves trees without an installed comparator or probes with
+// non-scalar values.
+func (t *BTree) DeleteIndexEntryUnpacked(target []byte, values []interface{}) (bool, error) {
+	if t.keyInfo == nil || len(target) == 0 || !unpackedProbeUsable(values) || len(values) == 0 {
+		return t.DeleteIndexEntry(target)
+	}
+	deleted, handled, err := t.deleteIndexEntryBySeekCompare(target, t.indexTargetCompareUnpacked(values, target))
+	if err != nil || handled {
+		return deleted, err
+	}
+	n, err := t.deleteIndexEntriesWalk([][]byte{target})
+	return n > 0, err
 }
 
 // indexTargetCompare compares an index cell against a full-record target under

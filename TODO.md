@@ -263,8 +263,9 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    PLAN_2026-11-30_STREAM_GROUPBY.md): group-by 1.48x (slice 1 landed),
    scan 1.83x (offset gate landed), indexed-select 2.56x (stat-probe +
    KeyInfo memo pair landed 1.19x), indexed-update ~3x (probe memo
-   landed), count-star 6.95x, point-delete 3.67x (top lever: the
-   packed-vs-unpacked comparator, ~40-50% of the lane), insert 4.94x
+   landed), count-star 6.95x, point-delete landed 1.20x /
+   indexed-delete 1.10x via the packed-vs-unpacked comparator, insert
+   4.94x
    (index maintenance; balanceIndexLeafSplit 70% of InsertCell), scan
    lane fusion queued. Restart recipes in
    `portplan/PLAN_2026-11-29_INDEX_PERF.md`; handoff

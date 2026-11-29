@@ -42,6 +42,31 @@ Verification:
 Expected: ~5-10% on indexed inserts (the GC share of the window); a
 modest lever — this is the LOW-RISK slice before anything structural.
 
+## Packed-vs-unpacked comparator LANDED (2026-11-30)
+
+The point-lane profile's top lever: the delete maintenance's descent
+compared the packed cell against a packed probe through
+RecordPayloadCompare, decoding+boxing BOTH payloads per comparison (~33
+objects/op). `indexUnpackedCompare` (btree_keyinfo_unpacked.go) walks the
+cell's serial types in place against the caller's decoded old-row values
+— the byte-match gate after the descent keeps every imperfect positioning
+on the exact walk, so the comparator's precision only affects speed.
+`DeleteIndexEntryUnpacked` (btree) + `deleteIndexCell` (execdml) use it
+when the probe is plain scalars; reserved serial types, wide records and
+non-scalar probes fall back per cell to the packed comparator.
+
+Equivalence: a randomized matrix (35-value corpus × 7 collation/flag
+cases × 2 lookups × field counts 1-3) orders identically to
+RecordPayloadCompare; a test-corpus bug (untyped `math.MaxInt64 - 1`
+defaulting to `int`, which EncodeRecord writes as TEXT) initially showed
+a real divergence between encoded-class and value-class probes — the
+byte-match gate makes that divergence speed-only, and the corpus is now
+explicitly int64.
+
+Evidence: point-delete A/B 267k → 320k ops/s = **1.20×**; indexed-delete
+1.10× (169k → 188k); byte-identical file A/B (cmp exit 0); full coverage
+gate NEW=0 at 67.9%; btree tests green.
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:
