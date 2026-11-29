@@ -1,4 +1,3 @@
-gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	20	btree	(*BTree).balanceIndexLeafSplit	./internal/btree/btree_index_balance_leaf.go

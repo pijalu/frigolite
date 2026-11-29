@@ -429,40 +429,67 @@ func (e *Engine) viewStarSourceDefs(sel *sql.SelectStmt, resolving map[string]bo
 	}
 	defs := e.fromSourceColumnDefsGuard(sel.From, resolving)
 	for _, j := range sel.Joins {
-		right := e.fromSourceColumnDefsGuard(j.Table, resolving)
-		using := make(map[string]bool, len(j.Using))
-		for _, name := range j.Using {
-			using[strings.ToLower(name)] = true
-		}
-		if strings.Contains(j.JoinType, "NATURAL") {
-			rightNames := make(map[string]bool, len(right))
-			for _, cd := range right {
-				if !cd.Hidden {
-					rightNames[cd.Name] = true
-				}
-			}
-			for _, cd := range defs {
-				if !cd.Hidden && rightNames[cd.Name] {
-					using[strings.ToLower(cd.Name)] = true
-				}
-			}
-		}
-		if len(using) > 0 {
-			merged := make(map[string]bool, len(using))
-			filtered := make([]sql.ColumnDef, 0, len(right))
-			for _, cd := range right {
-				name := strings.ToLower(cd.Name)
-				if using[name] && !merged[name] {
-					merged[name] = true
-					continue
-				}
-				filtered = append(filtered, cd)
-			}
-			right = filtered
-		}
-		defs = append(defs, right...)
+		defs = e.appendViewJoinStarDefs(defs, j, resolving)
 	}
 	return defs
+}
+
+// appendViewJoinStarDefs appends one JOIN operand's columns after applying the
+// join's USING/NATURAL merge: the first right-side column naming a merged
+// name is dropped, leaving the left copy in the star expansion.
+func (e *Engine) appendViewJoinStarDefs(defs []sql.ColumnDef, j sql.JoinClause, resolving map[string]bool) []sql.ColumnDef {
+	right := e.fromSourceColumnDefsGuard(j.Table, resolving)
+	using := viewJoinUsingNames(j, defs, right)
+	if len(using) > 0 {
+		right = filterViewJoinMergedColumns(right, using)
+	}
+	return append(defs, right...)
+}
+
+// viewJoinUsingNames collects explicit USING column names and adds common
+// visible names for NATURAL joins, matching the run-time merge's exact-name
+// comparison before lowercasing the merged key.
+func viewJoinUsingNames(j sql.JoinClause, left, right []sql.ColumnDef) map[string]bool {
+	using := make(map[string]bool, len(j.Using))
+	for _, name := range j.Using {
+		using[strings.ToLower(name)] = true
+	}
+	if strings.Contains(j.JoinType, "NATURAL") {
+		addNaturalJoinUsingNames(using, left, right)
+	}
+	return using
+}
+
+// addNaturalJoinUsingNames adds names present in both join operands while
+// skipping HIDDEN columns, as naturalJoinCommonCols does at run time.
+func addNaturalJoinUsingNames(using map[string]bool, left, right []sql.ColumnDef) {
+	rightNames := make(map[string]bool, len(right))
+	for _, cd := range right {
+		if !cd.Hidden {
+			rightNames[cd.Name] = true
+		}
+	}
+	for _, cd := range left {
+		if !cd.Hidden && rightNames[cd.Name] {
+			using[strings.ToLower(cd.Name)] = true
+		}
+	}
+}
+
+// filterViewJoinMergedColumns drops the first right-side column of each
+// merged name; later same-name columns remain in the star expansion.
+func filterViewJoinMergedColumns(right []sql.ColumnDef, using map[string]bool) []sql.ColumnDef {
+	merged := make(map[string]bool, len(using))
+	filtered := make([]sql.ColumnDef, 0, len(right))
+	for _, cd := range right {
+		name := strings.ToLower(cd.Name)
+		if using[name] && !merged[name] {
+			merged[name] = true
+			continue
+		}
+		filtered = append(filtered, cd)
+	}
+	return filtered
 }
 
 // compoundViewColumnAffinity computes the result-column affinity of compound
