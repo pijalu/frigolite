@@ -70,3 +70,51 @@ func appendConstraintColumnRangesInParens(source string, tokens []sql.Token, ope
 	}
 	return ranges
 }
+
+// renameDefinitionStart returns the first opening parenthesis, which begins
+// the CREATE TABLE definition list. -1 means no list was found.
+func renameDefinitionStart(tokens []sql.Token) int {
+	for i, token := range tokens {
+		if token.Type == sql.TokenLParen {
+			return i
+		}
+	}
+	return -1
+}
+
+// renameDefinitionSpan walks one top-level definition. next is the token
+// after a separating comma; done=true means the closing parenthesis or the
+// end of the token stream terminated the scan.
+func renameDefinitionSpan(tokens []sql.Token, start int) (next int, done bool) {
+	depth := 1
+	i := start
+	for i < len(tokens) && depth > 0 {
+		switch tokens[i].Type {
+		case sql.TokenLParen:
+			depth++
+		case sql.TokenRParen:
+			depth--
+		case sql.TokenComma:
+			if depth == 1 {
+				return i + 1, false
+			}
+		}
+		if depth > 0 {
+			i++
+		}
+	}
+	return i, true
+}
+
+// appendRenameRangeForToken appends the rename range when the token at index
+// is an identifier or string matching the old column name.
+func appendRenameRangeForToken(source string, tokens []sql.Token, index int, ctx *RenameContext, ranges []RenameRange) []RenameRange {
+	if index >= len(tokens) {
+		return ranges
+	}
+	token := tokens[index]
+	if (token.Type != sql.TokenIdentifier && token.Type != sql.TokenString) || !strings.EqualFold(token.Value, ctx.OldName) {
+		return ranges
+	}
+	return append(ranges, RenameRange{Start: token.Pos, End: renameTokenEnd(source, token)})
+}

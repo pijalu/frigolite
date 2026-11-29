@@ -915,52 +915,19 @@ func renameTokenEnd(source string, token sql.Token) int {
 }
 
 func appendColumnDeclarationRange(source string, create *sql.CreateTableStmt, ctx *RenameContext, ranges []RenameRange) []RenameRange {
-	tokens := make([]sql.Token, 0)
-	tokenizer := sql.NewTokenizer(source)
-	for {
-		token := tokenizer.Next()
-		if token.Type == sql.TokenEOF || token.Type == sql.TokenError {
-			break
-		}
-		tokens = append(tokens, token)
-	}
-	open := -1
-	for i, token := range tokens {
-		if token.Type == sql.TokenLParen {
-			open = i
-			break
-		}
-	}
+	tokens := renameSourceTokens(source)
+	open := renameDefinitionStart(tokens)
 	if open < 0 {
 		return ranges
 	}
-	depth := 1
 	for i := open + 1; i < len(tokens); {
 		start := i
-		for i < len(tokens) && depth > 0 {
-			switch tokens[i].Type {
-			case sql.TokenLParen:
-				depth++
-			case sql.TokenRParen:
-				depth--
-			case sql.TokenComma:
-				if depth == 1 {
-					i++
-					goto nextDefinition
-				}
-			}
-			if depth > 0 {
-				i++
-			}
+		next, done := renameDefinitionSpan(tokens, start)
+		ranges = appendRenameRangeForToken(source, tokens, start, ctx, ranges)
+		if done {
+			break
 		}
-		if start < len(tokens) && (tokens[start].Type == sql.TokenIdentifier || tokens[start].Type == sql.TokenString) && strings.EqualFold(tokens[start].Value, ctx.OldName) {
-			ranges = append(ranges, RenameRange{Start: tokens[start].Pos, End: renameTokenEnd(source, tokens[start])})
-		}
-		break
-	nextDefinition:
-		if start < len(tokens) && (tokens[start].Type == sql.TokenIdentifier || tokens[start].Type == sql.TokenString) && strings.EqualFold(tokens[start].Value, ctx.OldName) {
-			ranges = append(ranges, RenameRange{Start: tokens[start].Pos, End: renameTokenEnd(source, tokens[start])})
-		}
+		i = next
 	}
 	return appendConstraintColumnRanges(source, create, ctx, ranges)
 }
