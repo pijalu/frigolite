@@ -1004,30 +1004,58 @@ func rawWordIsRuntimeQuery(rw rawWord) bool {
 	return strings.HasPrefix(text, "[db eval") || strings.HasPrefix(text, "[execsql")
 }
 
+// cmdSetCounterOverride handles the two SQLITE_TEST counters that `set`
+// rewrites into harness steps instead of ordinary variables.
+func (i *Interp) cmdSetCounterOverride(name string, args []string) bool {
+	// `set ::sqlite3_xferopt_count 0` (insert4.test's xferopt probes)
+	// resets SQLITE_TEST's INSERT-transfer counter before the statement:
+	// the harness zeroes the engine counter at this point. The one-arg
+	// READ form falls through to the ordinary variable read.
+	if len(args) >= 2 && (name == "::sqlite3_xferopt_count" || name == "sqlite3_xferopt_count") {
+		i.stmts = append(i.stmts, Stmt{Type: "xferopt_reset", TestName: i.curTest})
+		i.vars[""] = ""
+		return true
+	}
+	// `set ::sqlite_search_count 0` (where8.test's execsql_status2) resets
+	// SQLITE_TEST's vdbe search counter before the probe query. The reset
+	// rides on the flagged query step; no Tcl variable exists to store.
+	if name == "::sqlite_search_count" || name == "sqlite_search_count" {
+		i.searchCountReset = true
+		i.vars[""] = ""
+		return true
+	}
+	return false
+}
+
+// recordSetWriteSideEffect mirrors callback-recorded globals and file-scope
+// array elements that the harness must see at runtime.
+func (i *Interp) recordSetWriteSideEffect(name, value string, localVars map[string]string) {
+	varName := strings.TrimPrefix(name, "::")
+	if i.trackedVars[varName] && value == "" {
+		// A plain reset of a callback-recorded global must reach the harness
+		// too: the runtime list only grows there, so without the reset step
+		// every later comparison sees the whole history.
+		i.stmts = append(i.stmts, Stmt{Type: "runtime_var_reset", Variable: varName, TestName: i.curTest})
+		return
+	}
+	if localVars == nil && strings.Contains(name, "(") {
+		if os.Getenv("TCLCONV_SET_DBG") != "" {
+			println("FILESET", name, "value:", value)
+		}
+		// A FILE-level array-element set seeds the harness's runtime set:
+		// callback procs read these through the file scope, and the runtime
+		// runtime_expr steps that join them run before the register snapshot.
+		i.stmts = append(i.stmts, Stmt{Type: "runtime_expr", Variable: varName, SQL: `"` + value + `"`, TestName: i.curTest})
+	}
+}
+
 // cmdSet implements the `set` command.
 func (i *Interp) cmdSet(args []string, localVars map[string]string) error {
 	if len(args) < 1 {
 		return nil
 	}
 	name := args[0]
-	// `set ::sqlite3_xferopt_count 0` (insert4.test's xferopt probes)
-	// resets SQLITE_TEST's INSERT-transfer counter before the statement:
-	// the harness zeroes the engine counter at this point. The one-arg
-	// READ form (`set ::sqlite3_xferopt_count` as a probe body) must fall
-	// through to the ordinary variable read — it becomes the probe's
-	// runtime_var step.
-	if len(args) >= 2 && (name == "::sqlite3_xferopt_count" || name == "sqlite3_xferopt_count") {
-		i.stmts = append(i.stmts, Stmt{Type: "xferopt_reset", TestName: i.curTest})
-		i.vars[""] = ""
-		return nil
-	}
-	// `set ::sqlite_search_count 0` (where8.test's execsql_status2) resets
-	// SQLITE_TEST's vdbe search counter before the probe query. The reset
-	// rides on the flagged query step (SearchCount: reset-before +
-	// append-after); no Tcl variable exists to store.
-	if name == "::sqlite_search_count" || name == "sqlite_search_count" {
-		i.searchCountReset = true
-		i.vars[""] = ""
+	if i.cmdSetCounterOverride(name, args) {
 		return nil
 	}
 	if name == "tcl_precision" && len(args) >= 2 {
@@ -1038,34 +1066,7 @@ func (i *Interp) cmdSet(args []string, localVars map[string]string) error {
 	}
 	if len(args) >= 2 {
 		i.setVar(name, args[1], localVars)
-		// A plain reset of a callback-recorded global (`set ::triggers_fired
-		// [list]` in e_droptrigger's droptrigger_reopen_db, `set ::matchargs
-		// [list]` between e_expr tests) must reach the harness too: the
-		// runtime list only grows there (the callback appends per firing),
-		// so without the reset step every later comparison sees the whole
-		// history.
-		if varName := strings.TrimPrefix(name, "::"); i.trackedVars[varName] && args[1] == "" {
-			// A plain reset of a callback-recorded global (`set
-			// ::triggers_fired [list]` in e_droptrigger's
-			// droptrigger_reopen_db, `set ::matchargs [list]` between e_expr
-			// tests) must reach the harness too: the runtime list only
-			// grows there (the callback appends per firing), so without the
-			// reset step every later comparison sees the whole history.
-			i.stmts = append(i.stmts, Stmt{Type: "runtime_var_reset", Variable: varName, TestName: i.curTest})
-		} else if localVars == nil && strings.Contains(name, "(") {
-			if os.Getenv("TCLCONV_SET_DBG") != "" {
-				println("FILESET", name, "value:", args[1])
-			}
-			// A FILE-level array-element set (`set G(collist) [list
-			// PrimaryKey flagA columnA]` in bestindex1.test:173) seeds the
-			// harness's runtime set: the callback procs read these through
-			// the file scope ($G(cols) in the schema template), and the
-			// runtime_expr steps that join them run BEFORE the register
-			// snapshot that carries the values in callbackVars. The value
-			// is baked (static at capture); the quoted-literal form
-			// round-trips through the runtime_expr evaluator.
-			i.stmts = append(i.stmts, Stmt{Type: "runtime_expr", Variable: varName, SQL: `"` + args[1] + `"`, TestName: i.curTest})
-		}
+		i.recordSetWriteSideEffect(name, args[1], localVars)
 	}
 	val, _ := i.getVar(name, localVars)
 	i.vars[""] = val
@@ -2407,29 +2408,9 @@ func (i *Interp) emitRuntimeLoop(start, cond, next, body rawWord, localVars map[
 	if !i.dynamicVars[strings.TrimPrefix(name, "::")] {
 		return false
 	}
-	// The condition keeps the loop variable (it is bound per iteration);
-	// every other variable is substituted now.
-	condVars := make(map[string]string, len(localVars))
-	for k, v := range localVars {
-		if k != varName {
-			condVars[k] = v
-		}
-	}
-	// The loop variable is bound per iteration at RUN time: mark it
-	// dynamic so that references to it stay "$name" in the condition and
-	// in the body (the harness binds it from the runtime variables).
-	i.dynamicVars[varName] = true
-	condText := i.substitute(cond.Text, condVars)
-	// The increment: `incr VAR` or `incr VAR N`.
-	step := 1
-	nextCmds := parseCommands(next.Text)
-	if len(nextCmds) == 1 && len(nextCmds[0]) >= 2 && nextCmds[0][0].Text == "incr" {
-		if len(nextCmds[0]) >= 3 {
-			if n, err := strconv.Atoi(strings.TrimSpace(nextCmds[0][2].Text)); err == nil {
-				step = n
-			}
-		}
-	} else {
+	condText := i.runtimeLoopCondText(cond, varName, localVars)
+	step, ok := runtimeLoopStep(next)
+	if !ok {
 		return false
 	}
 	mark := len(i.stmts)
@@ -2448,4 +2429,34 @@ func (i *Interp) emitRuntimeLoop(start, cond, next, body rawWord, localVars map[
 		TestName:  i.curTest,
 	})
 	return true
+}
+
+// runtimeLoopCondText substitutes every loop-local variable except the loop
+// variable itself, which stays dynamic for per-iteration binding.
+func (i *Interp) runtimeLoopCondText(cond rawWord, varName string, localVars map[string]string) string {
+	condVars := make(map[string]string, len(localVars))
+	for k, v := range localVars {
+		if k != varName {
+			condVars[k] = v
+		}
+	}
+	// The loop variable is bound per iteration at RUN time: mark it dynamic
+	// so references to it stay "$name" in the condition and body.
+	i.dynamicVars[varName] = true
+	return i.substitute(cond.Text, condVars)
+}
+
+// runtimeLoopStep parses `incr VAR` or `incr VAR N` into a loop step.
+func runtimeLoopStep(next rawWord) (int, bool) {
+	step := 1
+	nextCmds := parseCommands(next.Text)
+	if len(nextCmds) != 1 || len(nextCmds[0]) < 2 || nextCmds[0][0].Text != "incr" {
+		return 0, false
+	}
+	if len(nextCmds[0]) >= 3 {
+		if n, err := strconv.Atoi(strings.TrimSpace(nextCmds[0][2].Text)); err == nil {
+			step = n
+		}
+	}
+	return step, true
 }
