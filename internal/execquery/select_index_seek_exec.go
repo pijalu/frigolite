@@ -138,7 +138,7 @@ func (e *SelectEngine) openIndexSeekRun(plan *indexSeekPlan, tableEntry *schema.
 	if entry == nil || entry.RootPage == 0 {
 		return nil, nil, false
 	}
-	ki := e.indexSeekKeyInfo(tableEntry.Name, plan.index, colDefs)
+	ki := e.indexSeekKeyInfoCached(tableEntry.Name, plan.index)
 	if ki == nil {
 		return nil, nil, false
 	}
@@ -158,6 +158,21 @@ func (e *SelectEngine) openIndexSeekRun(plan *indexSeekPlan, tableEntry *schema.
 	}
 	run.resolveBounds()
 	return run, tree, true
+}
+
+// indexSeekKeyInfoCached is indexSeekKeyInfo's fingerprint-guarded form:
+// the KeyInfo is a pure function of the schema (the index's stored CREATE
+// INDEX text and the table's column definitions), so the stamp-guarded
+// single slot serves every statement of the same shape (the execdml
+// ikiKeyInfo slot's SELECT-side counterpart).
+func (e *SelectEngine) indexSeekKeyInfoCached(tableName, token string) *btree.KeyInfo {
+	fp := e.schemaFingerprint()
+	if e.seekKIFP == fp && e.seekKITable == tableName && e.seekKIName == token {
+		return e.seekKI
+	}
+	ki := e.indexSeekKeyInfo(tableName, token, nil)
+	e.seekKIFP, e.seekKITable, e.seekKIName, e.seekKI = fp, tableName, token, ki
+	return ki
 }
 
 // indexSeekKeyInfo builds the KeyInfo of the driving index: one collation and

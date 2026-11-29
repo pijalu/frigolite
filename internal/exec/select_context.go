@@ -40,6 +40,10 @@ func (e *Engine) SubqueryColumnCount(s *sql.SelectStmt) int {
 
 func (e *Engine) Schema() *schema.Manager { return e.schema }
 
+// InvalidateStat1Memo retires the SELECT engine's cached sqlite_stat1 rows
+// (SelectContext contract; ANALYZE sqlite_master's loadAnalysis reload).
+func (e *Engine) InvalidateStat1Memo() { e.selectEngine.InvalidateStat1Memo() }
+
 func (e *Engine) Pager() *pager.Pager { return e.pager }
 
 func (e *Engine) MainDB() *execquery.DatabaseContext { return e.mainDB }

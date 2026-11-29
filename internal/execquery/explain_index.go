@@ -1311,35 +1311,58 @@ func (e *SelectEngine) readStatSZs() map[string]int {
 }
 
 // forEachStat1Row calls fn for each decoded row of sqlite_stat1 until fn
-// returns false or the table cannot be read. It is the shared cursor walk for
-// readStatSZs and stat1RowCount.
+// returns false. The rows come from the fingerprint-guarded memo (the
+// per-statement cursor walk re-found the table and re-decoded every row per
+// caller); the decoded records are shared and must be treated read-only. A
+// successful ANALYZE bumps the schema cookie, retiring the memo.
 func (e *SelectEngine) forEachStat1Row(fn func(rec *storage.Record) bool) {
-	statEntry, err := e.ctx.Schema().FindTable("sqlite_stat1")
-	if err != nil {
-		return
-	}
-	tree := e.ctx.TableBTree("sqlite_stat1", statEntry.RootPage, true)
-	cursor, err := tree.OpenCursor()
-	if err != nil {
-		return
-	}
-	for {
-		cell, err := cursor.ReadCell()
-		if err != nil {
-			return
-		}
-		rec, err := storage.DecodeRecord(cell.Payload)
-		if err != nil {
-			return
-		}
+	for _, rec := range e.stat1CachedRows() {
 		if !fn(rec) {
 			return
 		}
-		ok, err := cursor.Next()
-		if err != nil || !ok {
-			return
+	}
+}
+
+// InvalidateStat1Memo retires the cached stat rows (SelectContext
+// contract; ANALYZE sqlite_master's loadAnalysis reload).
+func (e *SelectEngine) InvalidateStat1Memo() {
+	e.stat1FP = 0
+	e.stat1Rows = nil
+}
+
+// stat1CachedRows returns sqlite_stat1's decoded rows under the current
+// schema fingerprint (nil when the table is absent — ANALYZE never ran — or
+// unreadable, the same silent outcome the per-caller cursor walk produced).
+// The records are shared across callers and must be treated read-only.
+func (e *SelectEngine) stat1CachedRows() []*storage.Record {
+	fp := e.schemaFingerprint()
+	if e.stat1FP == fp {
+		return e.stat1Rows
+	}
+	e.stat1FP = fp
+	var rows []*storage.Record
+	if entry, err := e.ctx.Schema().FindTable("sqlite_stat1"); err == nil && entry != nil {
+		tree := e.ctx.TableBTree("sqlite_stat1", entry.RootPage, true)
+		if cursor, err := tree.OpenCursor(); err == nil {
+			for {
+				cell, err := cursor.ReadCell()
+				if err != nil {
+					break
+				}
+				rec, err := storage.DecodeRecord(cell.Payload)
+				if err != nil {
+					break
+				}
+				rows = append(rows, rec)
+				ok, err := cursor.Next()
+				if err != nil || !ok {
+					break
+				}
+			}
 		}
 	}
+	e.stat1Rows = rows
+	return rows
 }
 
 // partialIndexImplied reports whether the query's WHERE clause implies the

@@ -122,6 +122,10 @@ type SelectContext interface {
 	// Engine resources.
 	Functions() *function.Registry
 	Schema() *schema.Manager
+	// InvalidateStat1Memo retires the cached sqlite_stat1 rows (ANALYZE
+	// sqlite_master's loadAnalysis reload: re-read the stats without
+	// re-computing them).
+	InvalidateStat1Memo()
 	Pager() *pager.Pager
 	MainDB() *DatabaseContext
 	VTables() *vtab.Registry
@@ -361,6 +365,27 @@ type SelectEngine struct {
 	// recomputation disappears.
 	colNamesMemoFP uint64
 	colNamesMemo   map[colNamesMemoKey][]string
+	// seekKI* memoizes indexSeekKeyInfo's KeyInfo for the current schema
+	// fingerprint (a pure function of the driving index's CREATE INDEX text
+	// and the table's column definitions): the seek path rebuilt it per
+	// statement — indexColumnCollation re-parsed the DDL per key column —
+	// which was 13-15% of an indexed-select's engine window (the execdml
+	// ikiKeyInfo slot's SELECT-side counterpart).
+	seekKIFP    uint64
+	seekKITable string
+	seekKIName  string
+	seekKI      *btree.KeyInfo
+	// stat1* caches the decoded sqlite_stat1 rows for the current schema
+	// fingerprint: forEachStat1Row's callers re-found the table and
+	// re-decoded every row per statement (4 probe misses + error
+	// allocations per indexed-select when ANALYZE never ran — 16-19% of the
+	// engine window). A successful ANALYZE bumps the cookie (analyze.c's
+	// OP_SetCookie parity), retiring the rows; InvalidateStat1Memo is the
+	// ANALYZE sqlite_master reload (analyze.c's loadAnalysis: re-read the
+	// stats WITHOUT re-computing — analyzeC's hand-edited stat rows must
+	// become visible).
+	stat1FP   uint64
+	stat1Rows []*storage.Record
 	// colRefMap* memoizes the lowercased column-name set the column-reference
 	// validator resolves against (colRefNameMapFor in
 	// select_agg_validate_part2.go): the same fingerprint + colDefs-identity

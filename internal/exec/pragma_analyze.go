@@ -36,6 +36,10 @@ func (e *Engine) execAnalyze(s *sql.AnalyzeStmt) *Result {
 		if err := e.ensureStatTable("sqlite_stat4", "tbl,idx,nEq,nLt,nDLt,sample"); err != nil {
 			return &Result{Error: err}
 		}
+		// loadAnalysis: the master-name form re-reads the stats WITHOUT
+		// re-computing them (analyze.c's sqlite3AnalysisLoad) — hand-edited
+		// stat rows (analyzeC-2.0's direct UPDATE) must become visible.
+		e.selectEngine.InvalidateStat1Memo()
 		return &Result{}
 	}
 	if name != "" {
@@ -56,7 +60,18 @@ func (e *Engine) execAnalyze(s *sql.AnalyzeStmt) *Result {
 		return &Result{Error: err}
 	}
 	// Analyze all tables
-	return e.analyzeAllTables()
+	return e.statsCookieBumped(e.analyzeAllTables())
+}
+
+// statsCookieBumped bumps the schema cookie after a successful ANALYZE run
+// (analyze.c's OP_SetCookie tail): every connection — including this one's
+// fingerprint-keyed stat caches — must re-read the stat tables.
+func (e *Engine) statsCookieBumped(res *Result) *Result {
+	if res.Error == nil {
+		e.pager.BumpSchemaCookie()
+		e.schema.InvalidateCache()
+	}
+	return res
 }
 
 // stat1Writable reports nil when sqlite_stat1 is absent (ANALYZE creates it)
@@ -94,7 +109,7 @@ func (e *Engine) execAnalyzeNamed(name string) *Result {
 		if err := e.openStatTablesForAnalyze(); err != nil {
 			return &Result{Error: err}
 		}
-		return e.analyzeAllTables()
+		return e.statsCookieBumped(e.analyzeAllTables())
 	}
 	// Handle schema.table prefix: validate the schema exists (SQLite
 	// reports "unknown database %s" before looking up the table) and
@@ -119,7 +134,7 @@ func (e *Engine) execAnalyzeNamed(name string) *Result {
 		if err := e.openStatTablesForAnalyze(); err != nil {
 			return &Result{Error: err}
 		}
-		return e.analyzeTable(tableName)
+		return e.statsCookieBumped(e.analyzeTable(tableName))
 	}
 	// Then try as an index name — ANALYZE index_name analyzes that index only.
 	// Same ordering rule: index-existence first, stat tables second.
@@ -128,7 +143,7 @@ func (e *Engine) execAnalyzeNamed(name string) *Result {
 		if err := e.openStatTablesForAnalyze(); err != nil {
 			return &Result{Error: err}
 		}
-		return e.analyzeOneIndex(idxEntry)
+		return e.statsCookieBumped(e.analyzeOneIndex(idxEntry))
 	}
 	return &Result{Error: fmt.Errorf("no such table: %s", missingName)}
 }
