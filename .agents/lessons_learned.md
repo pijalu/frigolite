@@ -3397,3 +3397,32 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
 - Avoid `value, _ := helper(...)` in refactors: project rules forbid `_ =`
   patterns. If a helper's boolean result is not needed, return only the value
   (the ignored boolean carried no behavior in the FTS5 struct-column split).
+
+## 2026-11-29 — index/scan perf unit (freelist lever)
+
+- Phase-profile method (now IN the committed harness:
+  `benchmarks/perfbench/frigolite -reps 1`): `ONLYPHASE=<phase>` runs one
+  phase per rep; `CPUPROFILE=<f>` starts the CPU profile AFTER the insert
+  setup for a non-insert phase (raw full-run profiles are ~95% insert-phase
+  allocations/GC debt); `MEMPROFILE=<f>` sets `runtime.MemProfileRate=1`
+  for exact alloc-object counts (analyze with pprof `-focus=<phaseFn>`;
+  flat cum in the phase's own window only).
+- perfbench's full-run `indexed-delete` is ~90% NO-OPS at `-point-ops 200`
+  (rows already deleted by point-delete): a delete-lever A/B MUST use
+  `ONLYPHASE=indexed-delete -rows N -point-ops 10N` (real deletes) or it
+  understates the effect ~40× (freelist lever: 1.02× full-run vs 1.83×
+  real).
+- A memo invalidated on every mutation is O(mutation × rebuild) under
+  mutation-heavy phases: the freelist membership set rebuilt from the
+  on-disk chain per freed page was 31.6% of real indexed-delete CPU
+  (quadratic). Fix shape: exact per-mutator deltas + invalidate on ALL
+  header restores (ROLLBACK journal, snapshot, stmt rollback, deserialize,
+  external change, SetHeader, page-1 reload) — enumerate the sites by
+  grepping every `p.header =` before claiming completeness. Guard: unit
+  test comparing incremental answers vs a forced chain rebuild after every
+  mutator (`TestFreelistSetTracksMutations`).
+- Delete-heavy workload profile signature: `runtime.mapassign_fast32` +
+  `maps.(*table).split` dominating the btree/pager focus = map churn in
+  the hot path, not b-tree logic.
+- `-focus` on pprof needs the Go function name, not the phase label
+  (`indexedSelect`, not `indexed-select`).

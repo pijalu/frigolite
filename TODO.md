@@ -1,6 +1,12 @@
 # TODO — the live restart index
 
 > Current mid-unit detail: none — the coverage unit is COMPLETE.
+> **[portplan/PLAN_2026-11-29_INDEX_PERF.md](portplan/PLAN_2026-11-29_INDEX_PERF.md)**
+> (index/scan perf: fresh gaps, per-phase profiles, ranked levers);
+> current mid-unit handoff:
+> **[portplan/HANDOFF_2026-11-29_INDEX_PERF.md](portplan/HANDOFF_2026-11-29_INDEX_PERF.md)**
+> (freelist-set lever landed 1.83× on real indexed deletes; levers 2-5
+> remain — restart at lever 2, count-star per-page cost);
 > last completed handoff:
 > **[portplan/HANDOFF_2026-11-29_COVERAGE_60.md](portplan/HANDOFF_2026-11-29_COVERAGE_60.md)**
 > (coverage ratchet closed at 67.9%, literal 60% gate, shard-runner heartbeat fix),
@@ -244,6 +250,18 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    `pow` gates both args via `numericArg` (NULL for non-numeric TEXT/BLOB).
    Pin `TestCoreFuncTextPrefix`. Detail:
    `portplan/HANDOFF_2026-11-26_COREFUNC_TEXT_PREFIX.md`.
+   2026-11-29: fresh paired re-measure + per-phase profiles re-ranked the
+   gaps (insert 4.9×, indexed-delete 4.0×, indexed-update/SELECT/group-by
+   3.3-3.2×, count-star 10.6×, scan 2.2× — scan improved via the typed
+   agg lane). Landed: incremental freelist membership set (the old
+   rebuild-per-mutation was 31.6% of a real indexed-delete phase;
+   phase-isolated A/B **1.83×**, byte-identical file A/B, family diff
+   NEW=0) and the phase-isolated profiling mode in the committed
+   perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers 2-5
+   (count-star per-page cost, indexed-update collect/ToUpper,
+   indexed-select plan memo, group-by/insert attribution) planned in
+   `portplan/PLAN_2026-11-29_INDEX_PERF.md`; restart recipe in
+   `portplan/HANDOFF_2026-11-29_INDEX_PERF.md`.
 1. **QUALITY — repo-wide gate debt**: `tools/quality_gate.sh` exits 1 with
    128 functions over gocognit 15, 85 over gocyclo 12, and 18 files over the
    1000-line hard limit (2026-11-29 truth; down from 221/204 + 10
