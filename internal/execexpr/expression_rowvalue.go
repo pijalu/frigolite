@@ -272,55 +272,16 @@ func (ev *Evaluator) IsEqualNullSafe(left, right interface{}) bool {
 }
 
 func (ev *Evaluator) evalBinaryOp(v *sql.BinaryOp, row Row) (interface{}, error) {
-	if v.Operator == "IS" || v.Operator == "IS NOT" {
-		if truth, ok := v.Right.(*sql.ColumnRef); ok && truth.Table == "" && isBooleanLiteralName(truth.Name) {
-			if _, resolvesColumn := ev.rowLookupUnqualified(truth.Name, row); !resolvesColumn {
-				left, err := ev.evalExprWithCollation(v.Left, row)
-				if err != nil {
-					return nil, err
-				}
-				matches := ToBool(util.UnwrapColumnValue(left)) == strings.EqualFold(truth.Name, "TRUE")
-				if v.Operator == "IS NOT" {
-					matches = !matches
-				}
-				return boolToInt(matches), nil
-			}
-		}
+	if val, done, err := ev.isBooleanLiteralOp(v, row); done {
+		return val, err
 	}
 	if val, done, err := ev.evalBinaryOpMatchPreamble(v, row); done {
 		return val, err
 	}
-
-	// Arithmetic hot path (+ - * / %): evaluate both operands and compute
-	// directly when both are bare numerics. The generic preamble stages this
-	// skips are provably no-ops for bare numeric operands:
-	//   - resolveRowValueSubqueries only rewrites row-value/subquery operands
-	//     (its []interface{} type asserts fail on int64/float64);
-	//   - the NULL check cannot fire (a bare numeric is never SQL NULL);
-	//   - evalBinaryOpDispatched's LikeRange/LIKE/IS arms are unreachable for
-	//     these operators.
-	// Anything else (wrappers, text, NULL, row values) takes the unchanged
-	// generic path below, which stays the semantic authority.
-	if arithFastOps(v.Operator) {
-		left, err := ev.evalExprWithCollation(v.Left, row)
-		if err != nil {
-			return nil, err
-		}
-		right, err := ev.evalExprWithCollation(v.Right, row)
-		if err != nil {
-			return nil, err
-		}
-		if res, ok := fastNumericBinary(v.Operator, left, right); ok {
-			return res, nil
-		}
-		return ev.evalBinaryOpResolved(v, row, left, right)
+	if val, done, err := ev.arithmeticFastPath(v, row); done {
+		return val, err
 	}
-
-	left, err := ev.evalExprWithCollation(v.Left, row)
-	if err != nil {
-		return nil, err
-	}
-	right, err := ev.evalExprWithCollation(v.Right, row)
+	left, right, err := ev.binaryOperands(v, row)
 	if err != nil {
 		return nil, err
 	}
