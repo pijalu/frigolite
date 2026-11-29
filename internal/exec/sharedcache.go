@@ -100,112 +100,140 @@ func (e *Engine) sharedTableRefs(stmt sql.Stmt) (reads []sharedTableRef, writes 
 // Table-lock conflicts fail with the table name in the message
 // ("database table is locked: t1", vdbe.c OP_TableLock) and mark this
 // connection blocked on the owner (sqlite3ConnectionBlocked).
+// sharedCacheGateLock is one table lock acquired for the statement.
+type sharedCacheGateLock struct {
+	key  lockreg.TableLockKey
+	name string
+}
+
+// sharedCacheGateState carries the statement's provisional lock acquisitions.
+type sharedCacheGateState struct {
+	e         *Engine
+	held      []sharedCacheGateLock
+	beginKeys map[string]bool
+	readMarks map[string]bool
+}
+
+// newSharedCacheGateState starts an empty gate state.
+func newSharedCacheGateState(e *Engine) *sharedCacheGateState {
+	return &sharedCacheGateState{
+		e:         e,
+		beginKeys: make(map[string]bool),
+		readMarks: make(map[string]bool),
+	}
+}
+
+// key resolves one table reference to the shared-cache file key.
+func (g *sharedCacheGateState) key(ref sharedTableRef) string {
+	if ref.ctx == nil {
+		return ""
+	}
+	return g.e.dbLockKey(ref.ctx)
+}
+
+// undo releases only this statement's acquisitions after a gate failure.
+func (g *sharedCacheGateState) undo(err error) *Result {
+	for _, l := range g.held {
+		lockreg.Global.ReleaseTableLock(l.key, g.e.connID)
+	}
+	if !g.e.tx.inTransaction {
+		for key := range g.beginKeys {
+			lockreg.Global.SharedWriteTxEnd(key, g.e.connID)
+		}
+		for key := range g.readMarks {
+			lockreg.Global.SharedReadTxEnd(key, g.e.connID)
+		}
+		// Everything this statement registered is undone: nothing is
+		// left for the statement-end release to do.
+		g.e.tx.sharedCacheLocked = false
+	}
+	return &Result{Error: err}
+}
+
+// checkExclusive rejects every reference to a file in BTS_EXCLUSIVE by another member.
+func (g *sharedCacheGateState) checkExclusive(refs []sharedTableRef) *Result {
+	for _, ref := range refs {
+		key := g.key(ref)
+		if key == "" || !lockreg.Global.SharedExclusiveByOther(key, g.e.connID) {
+			continue
+		}
+		name := "main"
+		if ref.ctx.Name != "" {
+			name = ref.ctx.Name
+		}
+		return &Result{Error: fmt.Errorf("database schema is locked: %s", name)}
+	}
+	return nil
+}
+
+// beginTransactions opens the write transaction, or a read transaction per file.
+func (g *sharedCacheGateState) beginTransactions(writes, reads []sharedTableRef) *Result {
+	if len(writes) > 0 {
+		key := g.key(writes[0])
+		if key == "" {
+			return nil
+		}
+		if err := lockreg.Global.SharedWriteTxBegin(key, g.e.connID); err != nil {
+			// The begin-transaction path carries no table name.
+			return g.undo(err)
+		}
+		g.beginKeys[key] = true
+		g.e.tx.sharedCacheLocked = true
+		return nil
+	}
+	for _, ref := range reads {
+		key := g.key(ref)
+		if key == "" || g.beginKeys[key] {
+			continue
+		}
+		if err := lockreg.Global.SharedReadTxBegin(key, g.e.connID); err != nil {
+			return g.undo(err)
+		}
+		g.readMarks[key] = true
+		g.e.tx.sharedCacheLocked = true
+	}
+	return nil
+}
+
+// acquireLocks takes one table lock per reference and records it for undo.
+func (g *sharedCacheGateState) acquireLocks(refs []sharedTableRef, write bool) *Result {
+	for _, ref := range refs {
+		key := g.key(ref)
+		if key == "" {
+			continue
+		}
+		lk := lockreg.TableLockKey{File: key, Root: ref.entry.RootPage}
+		if err := lockreg.Global.AcquireTableLock(lk, g.e.connID, write); err != nil {
+			return g.undo(fmt.Errorf("%w: %s", err, ref.name))
+		}
+		g.held = append(g.held, sharedCacheGateLock{key: lk, name: ref.name})
+	}
+	return nil
+}
+
 func (e *Engine) execSharedCacheGate(stmt sql.Stmt) *Result {
 	if !e.sharableConn() {
 		return nil
 	}
 	reads, writes := e.sharedTableRefs(stmt)
-	refKey := func(ref sharedTableRef) string {
-		if ref.ctx == nil {
-			return ""
-		}
-		return e.dbLockKey(ref.ctx)
+	g := newSharedCacheGateState(e)
+	refs := append(append([]sharedTableRef{}, writes...), reads...)
+	for _, ref := range refs {
+		e.ensureSharedFile(g.key(ref))
 	}
-	for _, ref := range append(append([]sharedTableRef{}, writes...), reads...) {
-		e.ensureSharedFile(refKey(ref))
+	if res := g.checkExclusive(refs); res != nil {
+		return res
 	}
-	// BTS_EXCLUSIVE (another member's BEGIN EXCLUSIVE): every new
-	// transaction on the file fails at the schema lock (btree.c:3658's
-	// SCHEMA_ROOT read-lock request) — "database schema is locked: <db>".
-	for _, ref := range append(append([]sharedTableRef{}, writes...), reads...) {
-		key := refKey(ref)
-		if key != "" && lockreg.Global.SharedExclusiveByOther(key, e.connID) {
-			name := "main"
-			if ref.ctx.Name != "" {
-				name = ref.ctx.Name
-			}
-			return &Result{Error: fmt.Errorf("database schema is locked: %s", name)}
-		}
+	if res := g.beginTransactions(writes, reads); res != nil {
+		return res
 	}
-	// A failed gate undoes ONLY this statement's acquisitions (a failed
-	// OP_TableLock ends the statement; the transaction's earlier locks —
-	// writer registration and prior BtLock entries — persist, btree.c's
-	// trans_begun / setSharedCacheTableLock split). The writer registration
-	// of an IN-TRANSACTION statement persists too: the transaction opened
-	// successfully and only the statement failed (notify1-9.3's db stays
-	// the pending writer).
-	type gateLock struct {
-		key  lockreg.TableLockKey
-		name string
+	if res := g.acquireLocks(writes, true); res != nil {
+		return res
 	}
-	var held []gateLock
-	beginKeys := make(map[string]bool)
-	readMarks := make(map[string]bool)
-	undo := func(err error) *Result {
-		for _, l := range held {
-			lockreg.Global.ReleaseTableLock(l.key, e.connID)
-		}
-		if !e.tx.inTransaction {
-			for key := range beginKeys {
-				lockreg.Global.SharedWriteTxEnd(key, e.connID)
-			}
-			for key := range readMarks {
-				lockreg.Global.SharedReadTxEnd(key, e.connID)
-			}
-			// Everything this statement registered is undone: nothing is
-			// left for the statement-end release to do.
-			e.tx.sharedCacheLocked = false
-		}
-		return &Result{Error: err}
+	if res := g.acquireLocks(reads, false); res != nil {
+		return res
 	}
-	if len(writes) > 0 {
-		writeKey := refKey(writes[0])
-		if writeKey != "" {
-			if err := lockreg.Global.SharedWriteTxBegin(writeKey, e.connID); err != nil {
-				// The begin-transaction path carries no table name.
-				return undo(err)
-			}
-			beginKeys[writeKey] = true
-			e.tx.sharedCacheLocked = true
-		}
-	} else {
-		// Reads open their own transaction on each file (btree.c
-		// begin_trans with wrflag=0): BTS_PENDING blocks them too.
-		for _, ref := range reads {
-			key := refKey(ref)
-			if key == "" || beginKeys[key] {
-				continue
-			}
-			if err := lockreg.Global.SharedReadTxBegin(key, e.connID); err != nil {
-				return undo(err)
-			}
-			readMarks[key] = true
-			e.tx.sharedCacheLocked = true
-		}
-	}
-	for _, ref := range writes {
-		key := refKey(ref)
-		if key == "" {
-			continue
-		}
-		lk := lockreg.TableLockKey{File: key, Root: ref.entry.RootPage}
-		if err := lockreg.Global.AcquireTableLock(lk, e.connID, true); err != nil {
-			return undo(fmt.Errorf("%w: %s", err, ref.name))
-		}
-		held = append(held, gateLock{key: lk, name: ref.name})
-	}
-	for _, ref := range reads {
-		key := refKey(ref)
-		if key == "" {
-			continue
-		}
-		lk := lockreg.TableLockKey{File: key, Root: ref.entry.RootPage}
-		if err := lockreg.Global.AcquireTableLock(lk, e.connID, false); err != nil {
-			return undo(fmt.Errorf("%w: %s", err, ref.name))
-		}
-		held = append(held, gateLock{key: lk, name: ref.name})
-	}
-	if len(held) > 0 || len(beginKeys) > 0 {
+	if len(g.held) > 0 || len(g.beginKeys) > 0 {
 		e.tx.sharedCacheLocked = true
 	}
 	return nil
