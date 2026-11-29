@@ -1,14 +1,15 @@
 # TODO — the live restart index
 
-> Current mid-unit detail:
-> **[portplan/PLAN_2026-11-26_S66_INDEX_DENSITY.md](portplan/PLAN_2026-11-26_S66_INDEX_DENSITY.md)**
-> (S66 reverted attempts + deterministic A/B evidence + next-session recipe);
-> current mid-unit handoff:
-> **[portplan/HANDOFF_2026-11-29_COVERAGE_60.md](portplan/HANDOFF_2026-11-29_COVERAGE_60.md)**
-> (coverage ratchet closed at 67.9%, literal 60% gate, shard-runner heartbeat fix).
+> Current mid-unit detail: none — the coverage unit is COMPLETE.
 > last completed handoff:
-> **[portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md](portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md)**,
+> **[portplan/HANDOFF_2026-11-29_COVERAGE_60.md](portplan/HANDOFF_2026-11-29_COVERAGE_60.md)**
+> (coverage ratchet closed at 67.9%, literal 60% gate, shard-runner heartbeat fix),
+> then **[portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md](portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md)**,
 > then **[portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md](portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md)**.
+> Local `main` is ahead of `origin/main` by the whole complexity-ratchet
+> campaign + the coverage gate (~119 commits); the next push re-runs CI/CD
+> Fast + Long against all of it (`staticcheck ./...` verified green at HEAD
+> 2026-11-29 — the last SA4006 fixed in f5d44f592).
 > Read the older WAL-residue handoff for the durable baseline methodology.
 > This file is the one-page index; update BOTH when checking items off.
 >
@@ -243,10 +244,15 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    `pow` gates both args via `numericArg` (NULL for non-numeric TEXT/BLOB).
    Pin `TestCoreFuncTextPrefix`. Detail:
    `portplan/HANDOFF_2026-11-26_COREFUNC_TEXT_PREFIX.md`.
-1. **QUALITY — repo-wide gate debt**: `tools/quality_gate.sh` exits 1 with 10
-   staticcheck findings, 221 functions over gocognit 15, 204 over gocyclo 12,
-   and 18 files over the 1000-line hard limit. Baseline at HEAD fails the same
-   gates; reduce by package, no blanket suppressions.
+1. **QUALITY — repo-wide gate debt**: `tools/quality_gate.sh` exits 1 with
+   128 functions over gocognit 15, 85 over gocyclo 12, and 18 files over the
+   1000-line hard limit (2026-11-29 truth; down from 221/204 + 10
+   staticcheck findings when the ratchet opened). The ~118-commit refactor
+   campaign closed the CI ratchet with an empty
+   `tools/complexity_baseline.txt` (ratchet thresholds gocyclo 15 /
+   gocognit 30) and `staticcheck ./...` green. CI enforces the ratchet +
+   staticcheck, so the strict-gate residue is local debt; reduce by
+   package, no blanket suppressions.
 
 ## Archived completed units
 

@@ -3336,10 +3336,15 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   defers LIFO, so CKPT-then-WRITER acquisition must defer in that order to
   keep WRITER unlock before CKPT unlock; guard each closure with the same
   still-held flag as the original inline defer.
-- `staticcheck ./...` currently fails at HEAD with
-  `internal/fts/exprtest.go:662 SA4006 value never used`. In ratchet units,
-  confirm HEAD reproduces that exact finding and do not treat it as a
-  refactor regression; still run it and record the parity check.
+- `staticcheck ./...` is GREEN at HEAD (2026-11-29): the last SA4006 — a
+  dead `p` assignment in `fts3ExprBalanceBranch` (extraction moved it from
+  the old inline balance loop; the line 662 note that called it
+  pre-existing was stale) — was fixed by making
+  `fts3ExprBalancePairLeaves` return only `error` (its first return was
+  always nil) and dropping the dead assignment. Parity: fts3expr* harness
+  472 leaves 0-fail. A ratchet unit that gets "HEAD reproduces finding X"
+  from lessons must re-verify the finding's current line + owning function
+  before crediting it as pre-existing.
 - When a helper extraction would push a touched file past the 1000-line hard
   cap, put the new helpers in a sibling file in the same package. Keeping
   the original function as a thin coordinator preserves call sites while
