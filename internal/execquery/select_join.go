@@ -65,9 +65,40 @@ func (e *SelectEngine) applyJoin(
 	currentMaps []RowMap, currentDefs []sql.ColumnDef,
 	leftName, lastTableName string, plainNames map[string]bool,
 ) ([]RowMap, []sql.ColumnDef, string, error) {
-	rightMaps, rightDefs, tableName, corrLeftIdx, err := e.materializeJoinRight(s, join, currentMaps)
+	rightMaps, rightDefs, tableName, corrLeftIdx, err := e.prepareJoinRight(s, join, currentMaps)
 	if err != nil {
 		return nil, nil, "", err
+	}
+	effectiveOn, naturalCols := e.setupJoinEffectiveOn(join, currentDefs, rightDefs, lastTableName, tableName)
+	if err := e.validateJoinOnAndEcho(join, effectiveOn, rightDefs, lastTableName, tableName, plainNames); err != nil {
+		return nil, nil, "", err
+	}
+	autoIndex := e.buildJoinAutoIndex(effectiveOn, rightMaps, rightDefs, lastTableName, tableName)
+	e.usingAutoIndex = autoIndex != nil
+	if corrLeftIdx == nil {
+		rightMaps, effectiveOn = e.maybePrefilterJoinRight(join, effectiveOn, rightMaps, tableName)
+	}
+	combinedDefs, rightDefsNamed, filteredRightIndices, mergedUsingCols := e.buildJoinColumnDefs(
+		currentDefs, rightDefs, join, effectiveOn, naturalCols, tableName)
+	isRightOrFull := joinTypeHas(join.JoinType, "RIGHT") || joinTypeHas(join.JoinType, "FULL")
+	matchedRight := make([]bool, len(rightMaps))
+	combinedMaps := e.runJoinNestedLoop(
+		s, join, currentMaps, rightMaps, corrLeftIdx,
+		lastTableName, tableName, leftName, effectiveOn,
+		autoIndex, currentDefs, rightDefs, isRightOrFull, matchedRight)
+	combinedMaps = e.finishJoinRows(combinedMaps, rightMaps, matchedRight,
+		currentMaps, currentDefs, rightDefs, rightDefsNamed, filteredRightIndices, mergedUsingCols,
+		join, naturalCols, tableName, leftName, lastTableName, isRightOrFull)
+	return combinedMaps, combinedDefs, tableName, nil
+}
+
+// prepareJoinRight materializes and normalizes the right operand's rows.
+func (e *SelectEngine) prepareJoinRight(
+	s *sql.SelectStmt, join sql.JoinClause, currentMaps []RowMap,
+) ([]RowMap, []sql.ColumnDef, string, []int, error) {
+	rightMaps, rightDefs, tableName, corrLeftIdx, err := e.materializeJoinRight(s, join, currentMaps)
+	if err != nil {
+		return nil, nil, "", nil, err
 	}
 	// Correlated right rows stay paired positionally with corrLeftIdx. Filtering
 	// or reordering only rightMaps would corrupt that provenance. A delivery
@@ -76,51 +107,59 @@ func (e *SelectEngine) applyJoin(
 	if plainInnerJoin(join) && corrLeftIdx == nil && e.joinInnerPick == nil {
 		rightMaps = e.orderJoinRightByAutomaticIndex(s.Where, rightMaps, rightDefs, tableName)
 	}
+	normalizeJoinRightRows(rightMaps)
+	if join.Table.JoinGroup {
+		markJoinGroupRows(rightMaps, rightDefs)
+	}
+	return rightMaps, rightDefs, tableName, corrLeftIdx, nil
+}
+
+// normalizeJoinRightRows moves the positional marker onto the join-group key.
+func normalizeJoinRightRows(rightMaps []RowMap) {
 	for _, row := range rightMaps {
 		if positional, ok := row[positionalRowKey]; ok {
 			row["__frigolite_join_group_values__"] = positional
 			delete(row, positionalRowKey)
 		}
 	}
-	if join.Table.JoinGroup {
-		for _, def := range rightDefs {
-			if IsRowIDName(def.Name) {
-				for _, row := range rightMaps {
-					row[joinGroupRowidAliasKey] = true
-				}
-				break
+}
+
+// markJoinGroupRows marks right rows when a join group exposes a rowid alias.
+func markJoinGroupRows(rightMaps []RowMap, rightDefs []sql.ColumnDef) {
+	for _, def := range rightDefs {
+		if IsRowIDName(def.Name) {
+			for _, row := range rightMaps {
+				row[joinGroupRowidAliasKey] = true
 			}
+			return
 		}
 	}
-	// NATURAL JOIN / USING: generate effective ON expression.
-	effectiveOn, naturalCols := e.setupJoinEffectiveOn(join, currentDefs, rightDefs, lastTableName, tableName)
+}
 
-	// Echo module xBestIndex for the join operands (see echoJoinBestIndex).
+// validateJoinOnAndEcho runs the echo-module handshake and ON validation.
+func (e *SelectEngine) validateJoinOnAndEcho(
+	join sql.JoinClause, effectiveOn sql.Expr, rightDefs []sql.ColumnDef,
+	lastTableName, tableName string, plainNames map[string]bool,
+) error {
 	if err := e.echoJoinBestIndex(lastTableName, effectiveOn); err != nil {
-		return nil, nil, "", err
+		return err
 	}
 	if err := e.echoJoinBestIndex(tableName, effectiveOn); err != nil {
-		return nil, nil, "", err
+		return err
 	}
-
-	// Collect right-side column names for ON-clause validation.
 	addRightDefNames(rightDefs, plainNames)
 	if jt := join.JoinType; joinTypeHas(jt, "LEFT") || joinTypeHas(jt, "RIGHT") {
-		if err := validateOnColumnRefs(effectiveOn, plainNames); err != nil {
-			return nil, nil, "", err
-		}
+		return validateOnColumnRefs(effectiveOn, plainNames)
 	}
+	return nil
+}
 
-	// Build ephemeral hash index for equi-join optimization.
-	autoIndex := e.buildJoinAutoIndex(effectiveOn, rightMaps, rightDefs, lastTableName, tableName)
-	e.usingAutoIndex = autoIndex != nil
-
-	// Pre-filter the right table when the ON references ONLY right-table columns.
-	if corrLeftIdx == nil {
-		rightMaps, effectiveOn = e.maybePrefilterJoinRight(join, effectiveOn, rightMaps, tableName)
-	}
-
-	// Build combined column defs (USING/NATURAL merges columns).
+// buildJoinColumnDefs merges USING/NATURAL columns and returns the indices
+// needed to render the right side's positional values.
+func (e *SelectEngine) buildJoinColumnDefs(
+	currentDefs, rightDefs []sql.ColumnDef, join sql.JoinClause,
+	effectiveOn sql.Expr, naturalCols map[string]bool, tableName string,
+) ([]sql.ColumnDef, []sql.ColumnDef, []int, map[string]bool) {
 	usingJoin := len(join.Using) > 0 || len(naturalCols) > 0
 	filteredRightDefs := e.filterUsingColumns(rightDefs, effectiveOn, naturalCols, usingJoin)
 	filteredRightIndices := filteredUsingColumnIndices(rightDefs, join, naturalCols, usingJoin)
@@ -133,16 +172,16 @@ func (e *SelectEngine) applyJoin(
 	}
 	rightDefsNamed := e.prefixRightColDefs(filteredRightDefs, currentDefs, tableName)
 	combinedDefs := append(append([]sql.ColumnDef{}, currentDefs...), rightDefsNamed...)
+	return combinedDefs, rightDefsNamed, filteredRightIndices, mergedUsingCols
+}
 
-	// Run nested-loop join.
-	isRightOrFull := joinTypeHas(join.JoinType, "RIGHT") || joinTypeHas(join.JoinType, "FULL")
-	matchedRight := make([]bool, len(rightMaps))
-	combinedMaps := e.runJoinNestedLoop(
-		s, join, currentMaps, rightMaps, corrLeftIdx,
-		lastTableName, tableName, leftName, effectiveOn,
-		autoIndex, currentDefs, rightDefs, isRightOrFull, matchedRight)
-
-	// RIGHT/FULL JOIN: add unmatched right rows with NULL-padded left.
+// finishJoinRows adds unmatched RIGHT/FULL rows and stamps positional values.
+func (e *SelectEngine) finishJoinRows(
+	combinedMaps, rightMaps []RowMap, matchedRight []bool,
+	currentMaps []RowMap, currentDefs, rightDefs, rightDefsNamed []sql.ColumnDef, filteredRightIndices []int,
+	mergedUsingCols map[string]bool, join sql.JoinClause, naturalCols map[string]bool,
+	tableName, leftName, lastTableName string, isRightOrFull bool,
+) []RowMap {
 	if isRightOrFull {
 		for ri, rm := range rightMaps {
 			if !matchedRight[ri] {
@@ -158,7 +197,7 @@ func (e *SelectEngine) applyJoin(
 		rightValues := joinSideValuesByIndices(row, "__frigolite_join_group_values__", rightDefs, filteredRightIndices, tableName)
 		row[positionalRowKey] = append(leftValues, rightValues...)
 	}
-	return combinedMaps, combinedDefs, tableName, nil
+	return combinedMaps
 }
 
 // echoJoinBestIndex offers the join's effective ON terms to an echo module
