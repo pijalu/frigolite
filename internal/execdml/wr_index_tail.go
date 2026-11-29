@@ -364,14 +364,11 @@ func (e *DMLExecutor) wrSeekRowByPK(tableName, createSQL string, rootPage uint32
 	if !wrPKSeekApplies(createSQL, colDefs) {
 		return false, false
 	}
-	probe := make([]interface{}, len(pkKey))
-	for s, v := range pkKey {
-		if util.UnwrapColumnValue(v) == nil {
-			// PK columns are implicitly NOT NULL: a NULL locator names no
-			// row (the entry is stale — C's OP_NotExists would miss too).
-			return false, true
-		}
-		probe[s] = util.UnwrapColumnValue(v)
+	probe, usable := wrSeekProbeValues(pkKey)
+	if !usable {
+		// PK columns are implicitly NOT NULL: a NULL locator names no row
+		// (the entry is stale — C's OP_NotExists would miss too).
+		return false, true
 	}
 	payload, err := storage.EncodeRecord(probe)
 	if err != nil {
@@ -380,38 +377,67 @@ func (e *DMLExecutor) wrSeekRowByPK(tableName, createSQL string, rootPage uint32
 	tree := e.uniqueScanTreeFresh(tableName, rootPage)
 	defer tree.Close() // probe tree is function-local
 	tree.SetKeyCompare(WRRecordComparator(len(pkIdx), colDefs, order))
+	rec, definitive, ok := e.wrSeekRowRecord(tree, payload, createSQL, colDefs)
+	if !ok {
+		return false, definitive
+	}
+	return wrSeekPKMatches(rec, pkKey, pkIdx, colDefs), true
+}
+
+// wrSeekProbeValues unwraps the PK locator values. A NULL locator cannot name
+// a row, which is a definitive absent (seekable) outcome.
+func wrSeekProbeValues(pkKey []interface{}) ([]interface{}, bool) {
+	probe := make([]interface{}, len(pkKey))
+	for s, v := range pkKey {
+		unwrapped := util.UnwrapColumnValue(v)
+		if unwrapped == nil {
+			return nil, false
+		}
+		probe[s] = unwrapped
+	}
+	return probe, true
+}
+
+// wrSeekRowRecord seeks the PK-keyed tree and decodes the landing record.
+// The definitive result reports a conclusive "no entry at the lower bound"
+// (a missing row); ok=false means the seek or decode could not be completed.
+func (e *DMLExecutor) wrSeekRowRecord(tree *btree.BTree, payload []byte, createSQL string, colDefs []sql.ColumnDef) (*storage.Record, bool, bool) {
 	cursor, err := tree.OpenCursor()
 	if err != nil {
-		return false, false
+		return nil, false, false
 	}
 	if _, err := cursor.SeekToKey(payload); err != nil {
-		return false, false
+		return nil, false, false
 	}
 	cell, err := cursor.ReadCell()
 	if err != nil || cell == nil {
-		// No entry at the lower bound: no row with that PK.
-		return false, true
+		return nil, true, false
 	}
 	rec, err := storage.DecodeRecord(cell.Payload)
 	if err != nil || rec == nil {
-		return false, false
+		return nil, false, false
 	}
 	e.ctx.RemapWRRecordToDeclared(rec, createSQL, colDefs)
+	return rec, false, true
+}
+
+// wrSeekPKMatches compares the decoded row's PK slots with the locator (both
+// in PK key order). A mismatch is a conclusive absent, so the caller can
+// report corruption rather than falling back to a scan.
+func wrSeekPKMatches(rec *storage.Record, pkKey []interface{}, pkIdx []int, colDefs []sql.ColumnDef) bool {
 	for k, ci := range pkIdx {
-		var have interface{}
+		var have, want interface{}
 		if ci < len(rec.Values) {
 			have = rec.Values[ci]
 		}
-		var want interface{}
 		if k < len(pkKey) {
-			// pkKey is PK key order; pkIdx is the same order.
 			want = pkKey[k]
 		}
 		if !wrValuesEqual(have, want, colDefs[ci]) {
-			return false, true
+			return false
 		}
 	}
-	return true, true
+	return true
 }
 
 // wrIndexEntryRowExists is the 25.5 write-path recheck for one found WR

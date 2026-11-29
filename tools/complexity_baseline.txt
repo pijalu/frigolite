@@ -7,7 +7,6 @@ gocyclo	16	execddl	(*DDLExecutor).execCreateVirtualTable	./internal/execddl/ddl_
 gocyclo	16	execdml	(*DMLExecutor).execDeleteInner	./internal/execdml/delete.go
 gocyclo	17	execdml	(*DMLExecutor).execInsertInnerBody	./internal/execdml/insert_core.go
 gocyclo	16	execdml	(*DMLExecutor).extractEquality	./internal/execdml/or.go
-gocyclo	17	execdml	(*DMLExecutor).wrSeekRowByPK	./internal/execdml/wr_index_tail.go
 gocyclo	16	execexpr	atoi64Prefix	./internal/execexpr/expression_inlist.go
 gocyclo	16	execexpr	(*Evaluator).evalBinaryOp	./internal/execexpr/expression_rowvalue.go
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
