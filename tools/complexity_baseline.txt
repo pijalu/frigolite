@@ -1,4 +1,3 @@
-gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
 gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	tclStringMatch	./tools/tclconvert/tcl/interp_string.go
 gocyclo	16	tcl	(*Interp).cmdSet	./tools/tclconvert/tcl/interp.go

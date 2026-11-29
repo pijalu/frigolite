@@ -40,45 +40,11 @@ func (p *Pager) walBeginWriteLocked(cacheDroppable bool) (bool, error) {
 	for {
 		err := w.wi.WriterSection(w.checkWriteSnapshot)
 		if err == nil {
-			// C's pagerSharedLock pins READ_LOCK(0) (the "ignore the WAL"
-			// mark) before the write transaction: walFrames' walRestartLog
-			// gate (wal.c:4056) requires the writer's readLock==0 at
-			// frame-write time — without the pin a fully-backfilled log
-			// never restarts and the next commit never rewrites the WAL
-			// header (walvfs-1.1's sync count).
-			if w.readLock == -1 {
-				_ = w.wi.WriterSection(func() error {
-					// READ_LOCK(0) is the "ignore the log" mark: legitimate
-					// only when the shared log is empty or fully
-					// backfilled. The gate reads the LIVE shared header —
-					// the connection's cached w.hdr may still be zero on a
-					// connection whose first refresh has not adopted (the
-					// vacuous 0==0 pinned mark 0 beside a non-empty log and
-					// the writer then read WAL-only pages from the main
-					// file — wal-14's db2 insert saw zeroed page images).
-					info := w.wi.ckptInfoLocked()
-					pin := w.hdr
-					liveMxFrame := uint32(0)
-					if _, ok := w.wi.tryRefreshLocked(&pin); ok {
-						liveMxFrame = pin.MxFrame
-					} else {
-						liveMxFrame = info.NBackfill // unparsable: fall back
-					}
-					if liveMxFrame != info.NBackfill {
-						return nil // a non-empty, un-backfilled log: no mark-0 pin
-					}
-					if w.tryLockZeroHeld(&info) == rdPinRetry {
-						info = w.wi.ckptInfoLocked()
-						w.tryLockZeroHeld(&info)
-					}
-					return nil
-				})
-			}
+			pinWriteReadMarkLocked(w)
 			w.markWriteStartLocked()
 			return adopted, nil
 		}
-		if errors.Is(err, errWalBusySnapshot) &&
-			cacheDroppable && w.busyTimeout > 0 && time.Now().Before(deadline) {
+		if walRetryStaleSnapshot(err, cacheDroppable, w.busyTimeout, deadline) {
 			// walprotocol2-2.4/2.5: the busy handler fired; re-run from a
 			// fresh read snapshot. The statement has not read or dirtied a
 			// page yet, so dropping the cache is the pager_reset parity.
@@ -94,6 +60,44 @@ func (p *Pager) walBeginWriteLocked(cacheDroppable bool) (bool, error) {
 		w.writeLock = false
 		return adopted, err
 	}
+}
+
+// pinWriteReadMarkLocked pins READ_LOCK(0) when the writer has not pinned a
+// read mark. C's pagerSharedLock does this before the write transaction so
+// walFrames' walRestartLog gate sees readLock==0 at frame-write time.
+func pinWriteReadMarkLocked(w *walWriter) {
+	if w.readLock != -1 {
+		return
+	}
+	w.wi.WriterSection(func() error {
+		// READ_LOCK(0) is the "ignore the log" mark: legitimate only
+		// when the shared log is empty or fully backfilled. Read the
+		// LIVE shared header; the cached w.hdr may still be zero on a
+		// connection whose first refresh has not adopted.
+		info := w.wi.ckptInfoLocked()
+		pin := w.hdr
+		liveMxFrame := uint32(0)
+		if _, ok := w.wi.tryRefreshLocked(&pin); ok {
+			liveMxFrame = pin.MxFrame
+		} else {
+			liveMxFrame = info.NBackfill // unparsable: fall back
+		}
+		if liveMxFrame != info.NBackfill {
+			return nil // a non-empty, un-backfilled log: no mark-0 pin
+		}
+		if w.tryLockZeroHeld(&info) == rdPinRetry {
+			info = w.wi.ckptInfoLocked()
+			w.tryLockZeroHeld(&info)
+		}
+		return nil
+	})
+}
+
+// walRetryStaleSnapshot reports whether a busy-snapshot write failure should
+// refresh the pin and retry within the busy timeout.
+func walRetryStaleSnapshot(err error, cacheDroppable bool, busyTimeout time.Duration, deadline time.Time) bool {
+	return errors.Is(err, errWalBusySnapshot) &&
+		cacheDroppable && busyTimeout > 0 && time.Now().Before(deadline)
 }
 
 // checkWriteSnapshot is the WRITER-lock snapshot-consistency check run under
