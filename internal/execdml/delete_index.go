@@ -103,15 +103,18 @@ func (e *DMLExecutor) deleteIndexCellsBatch(def indexDef, colDefs []sql.ColumnDe
 		return nil
 	}
 	encoded := make([][]byte, 0, len(targets))
+	probes := make([][]interface{}, 0, len(targets))
 	for _, indexValues := range targets {
 		// Mirror deleteIndexCell's storage normalization: the delete payload
-		// must byte-match the entry the insert side wrote.
+		// must byte-match the entry the insert side wrote. The normalized
+		// values ride along as the descent's unpacked probe.
 		indexStorageValues(indexValues)
 		payload, err := storage.EncodeRecord(indexValues)
 		if err != nil {
 			return err
 		}
 		encoded = append(encoded, payload)
+		probes = append(probes, indexValues)
 	}
 	idxTree := btree.NewBTree(def.Ctx.Pager, def.RootPage, false)
 	defer idxTree.Close() // tree and its cursor are function-local
@@ -120,7 +123,7 @@ func (e *DMLExecutor) deleteIndexCellsBatch(def indexDef, colDefs []sql.ColumnDe
 	// collation-aware comparator the insert side ordered it with — extended
 	// over the WR PK tail for WITHOUT ROWID tables.
 	e.installIndexWriteOrder(idxTree, def, colDefs, tableSQL, plan)
-	deleted, err := idxTree.DeleteIndexEntries(encoded)
+	deleted, err := idxTree.DeleteIndexEntriesUnpacked(encoded, probes)
 	if err != nil {
 		return err
 	}

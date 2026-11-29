@@ -67,6 +67,24 @@ Evidence: point-delete A/B 267k → 320k ops/s = **1.20×**; indexed-delete
 1.10× (169k → 188k); byte-identical file A/B (cmp exit 0); full coverage
 gate NEW=0 at 67.9%; btree tests green.
 
+## Batch unpacked delete LANDED (2026-11-30)
+
+`DeleteIndexEntriesUnpacked` (btree_delete_leaf.go) extends the unpacked
+comparator to the multi-row maintenance path: per target, a non-nil probe
+descends through `indexTargetCompareUnpacked` (with the packed target as
+the byte-match gate and the packed descent owning anomalies the unpacked
+form declines); nil/non-scalar probes keep the packed seek.
+`deleteIndexCellsBatch` (execdml) now threads the normalized old-row
+values alongside the encoded payloads.
+
+Measured honestly: the batch's own shape (a 2000-row ranged DELETE x 10,
+50k-row indexed table) gains ~1.03x (68.0k -> 69.8k rows/s) — the batch
+path's cost is dominated by row collection and balance, not the descent
+comparator; the perfbench indexed-update shape straddles 1.0 (it uses the
+single-row path). Byte-identical file A/B; btree + execdml tests green;
+full coverage gate NEW=0 at 67.9%. Kept: it generalizes the comparator
+and the per-target fallback is the packed path's own code.
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:

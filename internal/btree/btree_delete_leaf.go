@@ -176,6 +176,49 @@ func (t *BTree) DeleteIndexEntries(targets [][]byte) (int, error) {
 	return deleted, nil
 }
 
+// DeleteIndexEntriesUnpacked is DeleteIndexEntries' unpacked-probe form:
+// targets[i] descends against probes[i] (the caller's decoded old-row
+// values) through the in-place comparator when they are plain scalars, with
+// the packed target still the byte-match target and the packed descent the
+// per-target fallback. targets[i] with a nil probes[i] (or a non-scalar
+// probe) keeps the packed seek.
+func (t *BTree) DeleteIndexEntriesUnpacked(targets [][]byte, probes [][]interface{}) (int, error) {
+	if t.keyCompare == nil {
+		return t.deleteIndexEntriesWalk(targets)
+	}
+	deleted := 0
+	for i, target := range targets {
+		if i < len(probes) && probes[i] != nil && t.keyInfo != nil &&
+			len(target) != 0 && unpackedProbeUsable(probes[i]) {
+			ok, handled, err := t.deleteIndexEntryBySeekCompare(target, t.indexTargetCompareUnpacked(probes[i], target))
+			if err != nil || !handled {
+				// Anomalies the unpacked descent could not own: the packed
+				// path (with its own fallbacks) owns the target.
+				ok2, derr := t.DeleteIndexEntry(target)
+				if derr != nil {
+					return deleted, derr
+				}
+				if ok2 {
+					deleted++
+				}
+				continue
+			}
+			if ok {
+				deleted++
+			}
+			continue
+		}
+		ok, err := t.DeleteIndexEntry(target)
+		if err != nil {
+			return deleted, err
+		}
+		if ok {
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
 // deleteIndexEntriesWalk is the batched all-leaf walk: it collects every index
 // leaf page once and matches ALL targets per leaf. It is the fallback for trees
 // with no installed value comparator (whose stored order a descent cannot
