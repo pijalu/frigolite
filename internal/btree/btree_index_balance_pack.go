@@ -21,59 +21,10 @@ func packIndexBalance(sizes, cntOld, used []int, usable, maxPages int, bulk bool
 	k := nOld
 	cntNew := append([]int(nil), cntOld...)
 	szNew := append([]int(nil), used...)
-	for i := 0; i < k; i++ {
-		for szNew[i] > usable {
-			if i+1 == k && k >= maxPages {
-				return nil, false
-			}
-			if i+1 == k {
-				k++
-				szNew = append(szNew, 0)
-				cntNew = append(cntNew, n)
-			}
-			if cntNew[i] <= 0 {
-				return nil, false
-			}
-			szNew[i] -= 2 + sizes[cntNew[i]-1]
-			transfer := 0
-			if cntNew[i] < n {
-				transfer = 2 + sizes[cntNew[i]]
-			}
-			szNew[i+1] += transfer
-			cntNew[i]--
-		}
-		for cntNew[i] < n {
-			sz := 2 + sizes[cntNew[i]]
-			if szNew[i]+sz > usable {
-				break
-			}
-			szNew[i] += sz
-			cntNew[i]++
-			transfer := 0
-			if cntNew[i] < n {
-				transfer = 2 + sizes[cntNew[i]]
-			}
-			szNew[i+1] -= transfer
-		}
-		if i+1 == k && cntNew[i] < n {
-			if k >= maxPages {
-				return nil, false
-			}
-			k++
-			szNew = append(szNew, 0)
-			cntNew = append(cntNew, n)
-		}
-		prev := 0
-		if i > 0 {
-			prev = cntNew[i-1]
-		}
-		if cntNew[i] >= n {
-			if i < k-1 {
-				return nil, false
-			}
-			break
-		}
-		if cntNew[i] <= prev {
+	var done, ok bool
+	for i := 0; i < k && !done; i++ {
+		k, cntNew, szNew, done, ok = packIndexBalancePage(sizes, cntNew, szNew, i, k, n, usable, maxPages)
+		if !ok {
 			return nil, false
 		}
 	}
@@ -81,6 +32,98 @@ func packIndexBalance(sizes, cntOld, used []int, usable, maxPages int, bulk bool
 		return nil, false
 	}
 	return cntNew, true
+}
+
+// packIndexBalancePage packs one page and reports whether packing is done.
+func packIndexBalancePage(
+	sizes, cntNew, szNew []int, i, k, n, usable, maxPages int,
+) (int, []int, []int, bool, bool) {
+	k, cntNew, szNew, ok := shrinkOverfullBalancePage(sizes, cntNew, szNew, i, k, n, usable, maxPages)
+	if !ok {
+		return k, cntNew, szNew, false, false
+	}
+	growIndexBalancePage(sizes, cntNew, szNew, i, n, usable)
+	k, cntNew, szNew, ok = ensureLastBalancePage(cntNew, szNew, i, k, n, maxPages)
+	if !ok {
+		return k, cntNew, szNew, false, false
+	}
+	prev := 0
+	if i > 0 {
+		prev = cntNew[i-1]
+	}
+	if cntNew[i] >= n {
+		if i < k-1 {
+			return k, cntNew, szNew, false, false
+		}
+		return k, cntNew, szNew, true, true
+	}
+	if cntNew[i] <= prev {
+		return k, cntNew, szNew, false, false
+	}
+	return k, cntNew, szNew, false, true
+}
+
+// shrinkOverfullBalancePage moves cells from an overfull page to its right
+// neighbor, appending a page when the rightmost page overflows.
+func shrinkOverfullBalancePage(
+	sizes, cntNew, szNew []int, i, k, n, usable, maxPages int,
+) (int, []int, []int, bool) {
+	for szNew[i] > usable {
+		if i+1 == k && k >= maxPages {
+			return k, cntNew, szNew, false
+		}
+		if i+1 == k {
+			k++
+			cntNew, szNew = appendIndexBalancePage(cntNew, szNew, n)
+		}
+		if cntNew[i] <= 0 {
+			return k, cntNew, szNew, false
+		}
+		szNew[i] -= 2 + sizes[cntNew[i]-1]
+		transfer := 0
+		if cntNew[i] < n {
+			transfer = 2 + sizes[cntNew[i]]
+		}
+		szNew[i+1] += transfer
+		cntNew[i]--
+	}
+	return k, cntNew, szNew, true
+}
+
+// growIndexBalancePage grows a page rightward while the next cell fits.
+func growIndexBalancePage(sizes, cntNew, szNew []int, i, n, usable int) {
+	for cntNew[i] < n {
+		sz := 2 + sizes[cntNew[i]]
+		if szNew[i]+sz > usable {
+			break
+		}
+		szNew[i] += sz
+		cntNew[i]++
+		transfer := 0
+		if cntNew[i] < n {
+			transfer = 2 + sizes[cntNew[i]]
+		}
+		szNew[i+1] -= transfer
+	}
+}
+
+// ensureLastBalancePage appends a page when the rightmost page still holds cells.
+func ensureLastBalancePage(
+	cntNew, szNew []int, i, k, n, maxPages int,
+) (int, []int, []int, bool) {
+	if i+1 == k && cntNew[i] < n {
+		if k >= maxPages {
+			return k, cntNew, szNew, false
+		}
+		k++
+		cntNew, szNew = appendIndexBalancePage(cntNew, szNew, n)
+	}
+	return k, cntNew, szNew, true
+}
+
+// appendIndexBalancePage adds one empty boundary to the right.
+func appendIndexBalancePage(cntNew, szNew []int, n int) ([]int, []int) {
+	return append(cntNew, n), append(szNew, 0)
 }
 
 // adjustIndexBalancePack runs C's mandatory right-to-left balancing pass. The

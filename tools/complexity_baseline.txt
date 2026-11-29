@@ -1,5 +1,4 @@
 gocognit	40	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_index_balance_cascade.go
-gocognit	42	btree	packIndexBalance	./internal/btree/btree_index_balance_pack.go
 gocognit	37	exec	(*Engine).WalCheckpoint	./internal/exec/pragma_state.go
 gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
 gocognit	40	execconstraint	(*ConstraintEnforcer).authFKActions	./internal/execconstraint/auth_events.go
@@ -20,7 +19,6 @@ gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	23	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_index_balance_cascade.go
 gocyclo	22	btree	(*BTree).balanceIndexInteriorSplit	./internal/btree/btree_index_balance_interior.go
 gocyclo	20	btree	(*BTree).balanceIndexLeafSplit	./internal/btree/btree_index_balance_leaf.go
-gocyclo	22	btree	packIndexBalance	./internal/btree/btree_index_balance_pack.go
 gocyclo	17	btree	(*BTree).commitIndexBalanceParent	./internal/btree/btree_index_balance_window.go
 gocyclo	22	btree	(*BTree).gatherIndexBalancePages	./internal/btree/btree_index_balance_window.go
 gocyclo	16	btree	(*BTree).indexBalanceRoom	./internal/btree/btree_index_balance_window.go
