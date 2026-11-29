@@ -605,77 +605,116 @@ func decodeSQLiteFloat(value float64, round, maxRound int) sqliteFloatDigits {
 	if r == 0 {
 		return sqliteFloatDigits{digits: []byte{'0'}, decimalPoint: 1, negative: negative}
 	}
-	var exponent int
 	x := [2]float64{r, 0}
-	for x[0] > 9.223372036854774784e+118 {
-		exponent += 100
-		dekkerMul2(&x, 1e-100, -1.99918998026028836196e-117)
-	}
-	if x[0] > 9.223372036854774784e+18 {
-		for x[0] > 9.223372036854774784e+28 {
-			exponent += 10
-			dekkerMul2(&x, 1e-10, -3.6432197315497741579e-27)
-		}
-		for x[0] > 9.223372036854774784e+18 {
-			exponent++
-			dekkerMul2(&x, 0.1, -5.5511151231257827021e-18)
-		}
-	} else {
-		for x[0] < 9.223372036854774784e-83 {
-			exponent -= 100
-			dekkerMul2(&x, 1e100, -1.5902891109759918046e+83)
-		}
-		for x[0] < 9.223372036854774784e+07 {
-			exponent -= 10
-			dekkerMul2(&x, 1e10, 0)
-		}
-		for x[0] < 9.22337203685477478e+17 {
-			exponent--
-			dekkerMul2(&x, 10, 0)
-		}
-	}
-	var integer uint64
-	if x[1] < 0 {
-		integer = uint64(x[0]) - uint64(-x[1])
-	} else {
-		integer = uint64(x[0]) + uint64(x[1])
-	}
+	exponent := scaleSQLiteFloat(&x)
+	integer := sqliteFloatInteger(&x)
 	digits := []byte(strconv.FormatUint(integer, 10))
 	dp := len(digits) + exponent
-	if round <= 0 {
-		round = dp - round
-		if round == 0 && digits[0] >= '5' {
-			digits = append([]byte{'0'}, digits...)
-			dp++
-			round = 1
-		}
-	}
-	if round > 0 && (round < len(digits) || len(digits) > maxRound) {
-		if round > maxRound {
-			round = maxRound
-		}
-		if round < len(digits) && digits[round] >= '5' {
-			for j := round - 1; j >= 0; j-- {
-				if digits[j] < '9' {
-					digits[j]++
-					break
-				}
-				digits[j] = '0'
-				if j == 0 {
-					digits = append([]byte{'1'}, digits...)
-					dp++
-					break
-				}
-			}
-		}
-		if round < len(digits) {
-			digits = digits[:round]
-		}
-	}
+	digits, dp, round = prepareSQLiteFloatRounding(digits, round, dp)
+	digits, dp = roundSQLiteFloatDigits(digits, round, maxRound, dp)
 	for len(digits) > 1 && digits[len(digits)-1] == '0' {
 		digits = digits[:len(digits)-1]
 	}
 	return sqliteFloatDigits{digits: digits, decimalPoint: dp, negative: negative}
+}
+
+// scaleSQLiteFloat reduces or expands the double-double value and returns its
+// decimal exponent adjustment.
+func scaleSQLiteFloat(x *[2]float64) int {
+	exponent := 0
+	for x[0] > 9.223372036854774784e+118 {
+		exponent += 100
+		dekkerMul2(x, 1e-100, -1.99918998026028836196e-117)
+	}
+	if x[0] > 9.223372036854774784e+18 {
+		return scaleUpSQLiteFloat(x, exponent)
+	}
+	return scaleDownSQLiteFloat(x, exponent)
+}
+
+// scaleUpSQLiteFloat scales a large value down into the extractable range.
+func scaleUpSQLiteFloat(x *[2]float64, exponent int) int {
+	for x[0] > 9.223372036854774784e+28 {
+		exponent += 10
+		dekkerMul2(x, 1e-10, -3.6432197315497741579e-27)
+	}
+	for x[0] > 9.223372036854774784e+18 {
+		exponent++
+		dekkerMul2(x, 0.1, -5.5511151231257827021e-18)
+	}
+	return exponent
+}
+
+// scaleDownSQLiteFloat scales a small value up into the extractable range.
+func scaleDownSQLiteFloat(x *[2]float64, exponent int) int {
+	for x[0] < 9.223372036854774784e-83 {
+		exponent -= 100
+		dekkerMul2(x, 1e100, -1.5902891109759918046e+83)
+	}
+	for x[0] < 9.223372036854774784e+07 {
+		exponent -= 10
+		dekkerMul2(x, 1e10, 0)
+	}
+	for x[0] < 9.22337203685477478e+17 {
+		exponent--
+		dekkerMul2(x, 10, 0)
+	}
+	return exponent
+}
+
+// sqliteFloatInteger extracts the scaled double-double's integer component.
+func sqliteFloatInteger(x *[2]float64) uint64 {
+	if x[1] < 0 {
+		return uint64(x[0]) - uint64(-x[1])
+	}
+	return uint64(x[0]) + uint64(x[1])
+}
+
+// prepareSQLiteFloatRounding normalizes a non-positive rounding request.
+func prepareSQLiteFloatRounding(digits []byte, round, dp int) ([]byte, int, int) {
+	if round > 0 {
+		return digits, dp, round
+	}
+	round = dp - round
+	if round == 0 && digits[0] >= '5' {
+		digits = append([]byte{'0'}, digits...)
+		dp++
+		round = 1
+	}
+	return digits, dp, round
+}
+
+// roundSQLiteFloatDigits applies significant-digit rounding and truncation.
+func roundSQLiteFloatDigits(digits []byte, round, maxRound, dp int) ([]byte, int) {
+	if round <= 0 || !(round < len(digits) || len(digits) > maxRound) {
+		return digits, dp
+	}
+	if round > maxRound {
+		round = maxRound
+	}
+	if round < len(digits) && digits[round] >= '5' {
+		digits, dp = carrySQLiteFloatRound(digits, round, dp)
+	}
+	if round < len(digits) {
+		digits = digits[:round]
+	}
+	return digits, dp
+}
+
+// carrySQLiteFloatRound propagates a significant-digit round-up carry.
+func carrySQLiteFloatRound(digits []byte, round, dp int) ([]byte, int) {
+	for j := round - 1; j >= 0; j-- {
+		if digits[j] < '9' {
+			digits[j]++
+			return digits, dp
+		}
+		digits[j] = '0'
+		if j == 0 {
+			digits = append([]byte{'1'}, digits...)
+			return digits, dp + 1
+		}
+	}
+	return digits, dp
 }
 
 func dekkerMul2(x *[2]float64, y, yy float64) {

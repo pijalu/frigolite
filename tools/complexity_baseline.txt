@@ -6,7 +6,6 @@ gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename
 gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
 gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
-gocognit	40	function	decodeSQLiteFloat	./internal/function/function_printf.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocognit	34	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
 gocognit	36	pager	attachWalAtOpen	./internal/pager/pageropen.go
@@ -60,7 +59,6 @@ gocyclo	18	execquery	classifyVtabRowValue	./internal/execquery/vtab_bestindex.go
 gocyclo	17	fts	fts3GetNextToken	./internal/fts/exprtest.go
 gocyclo	20	fts5	(*Table).applyLoadedConfigRow	./internal/fts5/storage.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
-gocyclo	25	function	decodeSQLiteFloat	./internal/function/function_printf.go
 gocyclo	16	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
 gocyclo	25	pager	hotJournalProbe	./internal/pager/journal.go
 gocyclo	24	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
