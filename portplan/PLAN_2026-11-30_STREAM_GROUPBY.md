@@ -145,6 +145,14 @@ seek, and the write-side decode (R14 §6.1's decode-free comparator
 prototype validated byte-identical +25-31% inserts). Profile with
 `ONLYPHASE=insert CPUPROFILE=... go run . -index -reps 1 -rows 50000`.
 
+First profile (100k rows): `BTree.InsertCell` 16.7% cum, and 70% OF THAT
+is `balanceIndexLeafSplit` (the index leaf-split/balance machinery, S66
+era) — not the comparator (compareKey 3.3%). Next drill-down: pprof
+`-list 'balanceIndexLeafSplit'` on the same profile to attribute page
+reads vs cell copies vs the window gather; compare against SQLite's
+balance_nonroot cost shape. GC/alloc machinery fills the rest of the
+window (growslice/spanSet — the per-row index-cell builds allocate).
+
 ## Slice 2 (re-measured 2026-11-30: modest ceiling, queued)
 
 Post-slice-1 profile (`ONLYPHASE=group-by CPUPROFILE=...`, 800 passes):
