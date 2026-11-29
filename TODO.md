@@ -259,11 +259,14 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    NEW=0); (2) count walk parses pages fresh instead of re-validating the
    parse-memo fingerprint per visit (**1.23×** count-star, full gate
    NEW=0); plus the phase-isolated profiling mode in the committed
-   perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers (2026-11-30 fresh paired table in
-   PLAN_2026-11-30_STREAM_GROUPBY.md): group-by 1.48x (slice 1 landed
-   2.14x with oracle parity), count-star 6.95x, indexed lanes ~3-4x,
-   insert 4.94x (biggest remaining single-site lane — next unit),
-   scan 2.15x; slice 2's measured ceiling ~1.25x, queued. Restart recipes in
+   perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers (2026-11-30, fresh paired table in
+   PLAN_2026-11-30_STREAM_GROUPBY.md): group-by 1.48x (slice 1 landed),
+   scan 1.83x (offset gate landed), indexed-select 2.56x (stat-probe +
+   KeyInfo memo pair landed 1.19x), indexed-update ~3x (probe memo
+   landed), count-star 6.95x, point-delete 3.67x (top lever: the
+   packed-vs-unpacked comparator, ~40-50% of the lane), insert 4.94x
+   (index maintenance; balanceIndexLeafSplit 70% of InsertCell), scan
+   lane fusion queued. Restart recipes in
    `portplan/PLAN_2026-11-29_INDEX_PERF.md`; handoff
    `portplan/HANDOFF_2026-11-29_INDEX_PERF.md`.
 1. **QUALITY — repo-wide gate debt**: `tools/quality_gate.sh` exits 1 with

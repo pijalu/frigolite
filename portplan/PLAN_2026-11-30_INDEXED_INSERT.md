@@ -42,6 +42,26 @@ Verification:
 Expected: ~5-10% on indexed inserts (the GC share of the window); a
 modest lever — this is the LOW-RISK slice before anything structural.
 
+## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
+
+The indexed-select engine window was NOT diffuse once subtree-attributed:
+plan/seek decision 45% + statement fixed overheads 29%, dominated by two
+schema-derived recomputations per statement. Landed:
+- stat1 rows memo (fingerprint-guarded, shared read-only records): kills
+  the per-statement FindTable misses (4/statement with error allocations)
+  + cursor walks.
+- The ANALYZE contract that keeps it correct: every successful ANALYZE
+  bumps the schema cookie (analyze.c's OP_SetCookie parity — added to the
+  four ANALYZE arms via statsCookieBumped), and ANALYZE sqlite_master
+  calls SelectContext.InvalidateStat1Memo (analyze.c's loadAnalysis
+  reload — hand-edited stat rows become visible).
+- seekKI* slot: indexSeekKeyInfo's fingerprint-guarded form (the
+  execdml ikiKeyInfo slot's SELECT-side counterpart).
+The first gate run caught the stale-memo contract (10 analyzeC/skipscan1
+leaves — the hand-edit + reload shape); fixed by the loadAnalysis reload;
+second gate NEW=0 at 67.9%. Phase-isolated indexed-select A/B:
+209.2k -> 247.3k ops/s = **1.19×** (gap 3.84× → 2.56×).
+
 ## Lever A — index-leaf density (parked, documented risk)
 
 Our index leaves are sparser than SQLite's (87.6% vs 91.6% fill; densprobe
