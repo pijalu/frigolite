@@ -11,7 +11,6 @@ gocognit	52	execddl	renameColumnInTriggerSQL	./internal/execddl/alter_quotefix.g
 gocognit	33	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocognit	31	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
 gocognit	33	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
-gocognit	104	execddl	checkTriggerSelectAmbiguity	./internal/execddl/alter_rename.go
 gocognit	41	execdml	(*DMLExecutor).exprsStructurallyEqual	./internal/execdml/insert_xferopt_helpers.go
 gocognit	37	execdml	(*DMLExecutor).extractRange	./internal/execdml/or.go
 gocognit	46	execdml	(*DMLExecutor).orPlanSelectRows	./internal/execdml/or.go
@@ -67,7 +66,6 @@ gocyclo	44	execddl	renameColumnInTriggerSQL	./internal/execddl/alter_quotefix.go
 gocyclo	21	execddl	createTableTypeQuoteOffsets	./internal/execddl/alter_rename_tail.go
 gocyclo	23	execddl	appendColumnDeclarationRange	./internal/execddl/alter_rename.go
 gocyclo	29	execddl	appendConstraintColumnRanges	./internal/execddl/alter_rename.go
-gocyclo	23	execddl	checkTriggerSelectAmbiguity	./internal/execddl/alter_rename.go
 gocyclo	16	execddl	renamedColumnInUpdateFromSubquery	./internal/execddl/alter_rename.go
 gocyclo	18	execddl	(*DDLExecutor).execCreateTrigger	./internal/execddl/ddl_trigger.go
 gocyclo	16	execddl	(*DDLExecutor).execCreateVirtualTable	./internal/execddl/ddl_vtab.go

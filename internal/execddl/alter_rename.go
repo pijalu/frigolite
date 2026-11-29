@@ -720,65 +720,105 @@ func checkTriggerSelectAmbiguity(e *DDLExecutor, tableName, oldColName, newColNa
 			continue
 		}
 		for _, entry := range entries {
-			if entry.Type != schema.TypeTrigger {
-				continue
-			}
-			stmts, err := parse.ParseSQL(entry.SQL)
-			if err != nil {
-				continue
-			}
-			for _, stmt := range stmts {
-				trigger, ok := stmt.(*sql.CreateTriggerStmt)
-				if !ok {
-					continue
-				}
-				for _, body := range trigger.Statements {
-					if update, ok := body.(*sql.UpdateStmt); ok {
-						if err := renamedColumnInUpdateFromSubquery(e, entry, update, tableName, oldColName, newColName); err != nil {
-							return &Result{Error: err}
-						}
-					}
-					var selectStmt *sql.SelectStmt
-					switch s := body.(type) {
-					case *sql.SelectStmt:
-						selectStmt = s
-					case *sql.InsertStmt:
-						selectStmt = s.Select
-					}
-					for member := selectStmt; member != nil; member = member.Union {
-						var refs []*sql.ColumnRef
-						collectSelectTriggerColRefs(member, &refs, false)
-						for _, ref := range refs {
-							if ref.Table != "" || !strings.EqualFold(ref.Name, newColName) {
-								continue
-							}
-							matches := 0
-							for _, from := range selectTables(member) {
-								if strings.EqualFold(baseTableName(from.Name), baseTableName(tableName)) {
-									matches++
-									continue
-								}
-								other, _, findErr := e.ctx.FindTable(from.Name)
-								if findErr != nil {
-									continue
-								}
-								for _, def := range e.ctx.ParseColumnDefs(other.Name, other.SQL) {
-									if strings.EqualFold(def.Name, newColName) {
-										matches++
-										break
-									}
-								}
-							}
-							if matches > 1 {
-								return &Result{Error: fmt.Errorf("error in trigger %s after rename: ambiguous column name: %s", entry.Name, newColName)}
-							}
-						}
-					}
-				}
+			if res := checkTriggerEntryAmbiguity(e, entry, tableName, oldColName, newColName); res != nil {
+				return res
 			}
 		}
 	}
 	return nil
+}
+
+// checkTriggerEntryAmbiguity walks the parsed statements of one trigger entry.
+func checkTriggerEntryAmbiguity(e *DDLExecutor, entry *schema.Entry, tableName, oldColName, newColName string) *Result {
+	if entry.Type != schema.TypeTrigger {
+		return nil
+	}
+	stmts, err := parse.ParseSQL(entry.SQL)
+	if err != nil {
+		return nil
+	}
+	for _, stmt := range stmts {
+		trigger, ok := stmt.(*sql.CreateTriggerStmt)
+		if !ok {
+			continue
+		}
+		for _, body := range trigger.Statements {
+			if res := checkTriggerBodyAmbiguity(e, entry, body, tableName, oldColName, newColName); res != nil {
+				return res
+			}
+		}
+	}
+	return nil
+}
+
+// checkTriggerBodyAmbiguity checks one trigger body statement for renamed-column ambiguity.
+func checkTriggerBodyAmbiguity(e *DDLExecutor, entry *schema.Entry, body sql.Stmt, tableName, oldColName, newColName string) *Result {
+	if update, ok := body.(*sql.UpdateStmt); ok {
+		if err := renamedColumnInUpdateFromSubquery(e, entry, update, tableName, oldColName, newColName); err != nil {
+			return &Result{Error: err}
+		}
+	}
+	for member := triggerBodySelect(body); member != nil; member = member.Union {
+		if res := checkTriggerSelectMemberAmbiguity(e, entry, member, tableName, newColName); res != nil {
+			return res
+		}
+	}
+	return nil
+}
+
+// triggerBodySelect returns the SELECT payload of a SELECT or INSERT trigger body.
+func triggerBodySelect(body sql.Stmt) *sql.SelectStmt {
+	switch s := body.(type) {
+	case *sql.SelectStmt:
+		return s
+	case *sql.InsertStmt:
+		return s.Select
+	default:
+		return nil
+	}
+}
+
+// checkTriggerSelectMemberAmbiguity checks unqualified references to the new column.
+func checkTriggerSelectMemberAmbiguity(e *DDLExecutor, entry *schema.Entry, member *sql.SelectStmt, tableName, newColName string) *Result {
+	var refs []*sql.ColumnRef
+	collectSelectTriggerColRefs(member, &refs, false)
+	for _, ref := range refs {
+		if ref.Table != "" || !strings.EqualFold(ref.Name, newColName) {
+			continue
+		}
+		if triggerSelectColumnMatches(e, member, tableName, newColName) > 1 {
+			return &Result{Error: fmt.Errorf("error in trigger %s after rename: ambiguous column name: %s", entry.Name, newColName)}
+		}
+	}
+	return nil
+}
+
+// triggerSelectColumnMatches counts FROM tables that expose the renamed column.
+func triggerSelectColumnMatches(e *DDLExecutor, member *sql.SelectStmt, tableName, newColName string) int {
+	matches := 0
+	for _, from := range selectTables(member) {
+		if triggerTableHasColumn(e, from.Name, tableName, newColName) {
+			matches++
+		}
+	}
+	return matches
+}
+
+// triggerTableHasColumn reports whether one FROM source exposes the renamed column.
+func triggerTableHasColumn(e *DDLExecutor, fromName, tableName, newColName string) bool {
+	if strings.EqualFold(baseTableName(fromName), baseTableName(tableName)) {
+		return true
+	}
+	other, _, findErr := e.ctx.FindTable(fromName)
+	if findErr != nil {
+		return false
+	}
+	for _, def := range e.ctx.ParseColumnDefs(other.Name, other.SQL) {
+		if strings.EqualFold(def.Name, newColName) {
+			return true
+		}
+	}
+	return false
 }
 
 func selectTables(sel *sql.SelectStmt) []sql.TableRef {
