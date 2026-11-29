@@ -116,6 +116,22 @@ against a row whose stored-column values are the same phase-1 decode.
   case, passes 3/3 isolated at HEAD, absent from the re-run).
 - execquery package tests, go vet, staticcheck, SOLID green.
 
+## Full paired re-measurement (2026-11-30, post slice 1, median-of-3 full runs)
+
+| Phase | frigolite | sqlite 3.54 | gap |
+|---|---:|---:|---:|
+| group-by | 170 ops/s | 252 | **1.48×** (was 3.2×) |
+| count-star | 1.70B rows/s | 11.81B | 6.95× (was 10.6×) |
+| indexed-update | 159,431 | 489,846 | 3.07× |
+| indexed-select | 164,716 | 632,411 | 3.84× (noisy straddle) |
+| indexed-delete | 160,867 | 636,723 | 3.96× (full-run shape is mostly no-ops) |
+| insert | 184,840 | 912,388 | 4.94× — biggest remaining single-site lane |
+| point-delete | 146,404 | 536,792 | 3.67× |
+| point-update | 204,604 | 548,697 | 2.68× |
+| scan | 33.96M rows/s | 73.08M | 2.15× |
+| point-select | 451,424 | 716,525 | 1.59× |
+| file-insert | 10,264 | 5,078 | frigolite 2.0× faster |
+
 ## Slice 2 (re-measured 2026-11-30: modest ceiling, queued)
 
 Post-slice-1 profile (`ONLYPHASE=group-by CPUPROFILE=...`, 800 passes):
