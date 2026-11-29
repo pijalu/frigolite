@@ -40,15 +40,8 @@ func (e *DDLExecutor) execCreateVirtualTable(s *sql.CreateVirtualTableStmt) *Res
 	if res != nil {
 		return res
 	}
-	// Authorizer actions (sqlite3AuthCheck at prepare/codegen parity): the
-	// sqlite_schema row insert is authorized first, then the vtab creation
-	// with the module name as arg2 (vtab3-1.2 trace order: SQLITE_INSERT
-	// sqlite_master, SQLITE_CREATE_VTABLE <name> <module> <db>).
-	if err := e.ctx.Authorize(auth.ActionInsert, "sqlite_master", "", ctx0.Name, ""); err != nil {
-		return &Result{Error: err}
-	}
-	if err := e.ctx.Authorize(auth.ActionCreateVTable, tableName0, s.Module, ctx0.Name, ""); err != nil {
-		return &Result{Error: err}
+	if res := e.authorizeCreateVirtualTable(s, ctx0, tableName0); res != nil {
+		return res
 	}
 	// The constructor receives the vtab's own name (xCreate's argv[2]):
 	// the echo module's '*'-pattern source resolves <name><suffix> during
@@ -58,15 +51,8 @@ func (e *DDLExecutor) execCreateVirtualTable(s *sql.CreateVirtualTableStmt) *Res
 	if res != nil {
 		return res
 	}
-	if logTable, ok := vt.(vtab.EchoLogTable); ok && logTable.EchoLogTableName() != "" {
-		name := logTable.EchoLogTableName()
-		if created := e.ctx.Exec(&sql.CreateTableStmt{Name: name, Columns: []sql.ColumnDef{{Name: "logmsg"}}}); created.Error != nil {
-			e.disconnectVtabOnCreateFailure(vt)
-			if existing, _, findErr := e.ctx.FindTable(name); findErr == nil && existing != nil {
-				return &Result{Error: fmt.Errorf("table '%s' already exists", name)}
-			}
-			return created
-		}
+	if res := e.createVTabEchoLog(vt); res != nil {
+		return res
 	}
 	if !vtabSchemaDeclared(vt) {
 		e.disconnectVtabOnCreateFailure(vt)
@@ -78,6 +64,53 @@ func (e *DDLExecutor) execCreateVirtualTable(s *sql.CreateVirtualTableStmt) *Res
 	// row in sqlite_master (oracle: CREATE VIRTUAL TABLE rt USING rtree(...) →
 	// rowids rt=1, rt_rowid=2, rt_node=3, rt_parent=4).
 	ctx, tableName := resolveVTabContext(e, s.Name)
+	entry, res := e.addVTabSchemaEntry(vt, s, ctx, tableName)
+	if res != nil {
+		return res
+	}
+	if res := e.bindCreatedVTabSchema(vt, ctx0, tableName0, ctx, entry); res != nil {
+		return res
+	}
+	e.cachePersistentVtabInstance(tableName, vt)
+
+	e.bufferVTabRollback(tableName, vt)
+	return e.registerCreatedFTSVTab(s, entry, ctx, tableName)
+}
+
+// authorizeCreateVirtualTable checks the sqlite_schema insert first, then the
+// vtab creation with the module name (vtab3-1.2's auth trace order).
+func (e *DDLExecutor) authorizeCreateVirtualTable(s *sql.CreateVirtualTableStmt, ctx0 *DatabaseContext, tableName0 string) *Result {
+	if err := e.ctx.Authorize(auth.ActionInsert, "sqlite_master", "", ctx0.Name, ""); err != nil {
+		return &Result{Error: err}
+	}
+	if err := e.ctx.Authorize(auth.ActionCreateVTable, tableName0, s.Module, ctx0.Name, ""); err != nil {
+		return &Result{Error: err}
+	}
+	return nil
+}
+
+// createVTabEchoLog creates the echo module's log shadow table, reporting the
+// SQLite "table already exists" diagnostic when the name is taken.
+func (e *DDLExecutor) createVTabEchoLog(vt vtab.VirtualTable) *Result {
+	logTable, ok := vt.(vtab.EchoLogTable)
+	if !ok || logTable.EchoLogTableName() == "" {
+		return nil
+	}
+	name := logTable.EchoLogTableName()
+	created := e.ctx.Exec(&sql.CreateTableStmt{Name: name, Columns: []sql.ColumnDef{{Name: "logmsg"}}})
+	if created.Error == nil {
+		return nil
+	}
+	e.disconnectVtabOnCreateFailure(vt)
+	if existing, _, findErr := e.ctx.FindTable(name); findErr == nil && existing != nil {
+		return &Result{Error: fmt.Errorf("table '%s' already exists", name)}
+	}
+	return created
+}
+
+// addVTabSchemaEntry writes the sqlite_schema row before the module binds its
+// schema, so the vtab row precedes its shadow family.
+func (e *DDLExecutor) addVTabSchemaEntry(vt vtab.VirtualTable, s *sql.CreateVirtualTableStmt, ctx *DatabaseContext, tableName string) (*schema.Entry, *Result) {
 	entry := &schema.Entry{
 		Type:     schema.TypeTable,
 		Name:     tableName,
@@ -87,25 +120,21 @@ func (e *DDLExecutor) execCreateVirtualTable(s *sql.CreateVirtualTableStmt) *Res
 	}
 	if err := ctx.Schema.AddEntry(entry); err != nil {
 		e.disconnectVtabOnCreateFailure(vt)
-		return &Result{Error: err}
+		return nil, &Result{Error: err}
 	}
-	if res := e.bindCreatedVTabSchema(vt, ctx0, tableName0, ctx, entry); res != nil {
-		return res
-	}
-	e.cachePersistentVtabInstance(tableName, vt)
+	return entry, nil
+}
 
-	// Transaction rollback undoes the pager writes (sqlite_schema row and
-	// the shadow family) but not the module's LIVE instance registration:
-	// without an undo, a later CREATE of the same name inside a new
-	// transaction re-binds the stale instance and silently skips the shadow
-	// family (fts5tokenizer 8.2: CREATE e6 -> ROLLBACK -> CREATE e6 ->
-	// "no such table: e6_content").
+// bufferVTabRollback undoes the module's LIVE instance registration on a
+// transaction rollback. Pager writes roll back on their own; without this
+// undo a later CREATE of the same name re-binds a stale instance (fts5tokenizer
+// 8.2) and skips the shadow family.
+func (e *DDLExecutor) bufferVTabRollback(tableName string, vt vtab.VirtualTable) {
 	if e.ctx.InTransaction() {
 		e.ctx.AppendDDLBuffer(func() {
 			e.forgetCreatedVTab(tableName, vt)
 		})
 	}
-	return e.registerCreatedFTSVTab(s, entry, ctx, tableName)
 }
 
 // createVTabInstance runs xCreate: re-splits the VERBATIM argument text from
