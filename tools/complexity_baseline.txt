@@ -18,7 +18,6 @@ gocognit	46	execdml	(*DMLExecutor).orPlanSelectRows	./internal/execdml/or.go
 gocognit	32	execexpr	exprNodeConstantForFactoring	./internal/execexpr/expression_eval_tail.go
 gocognit	42	execquery	(*SelectEngine).forEachOrderServingIndex	./internal/execquery/explain_index.go
 gocognit	51	execquery	(*SelectEngine).stat4RangeSelectivity	./internal/execquery/explain_index.go
-gocognit	70	execquery	(*SelectEngine).queryEachLiveJoin	./internal/execquery/query_each.go
 gocognit	32	execquery	(*rangeSeekRow).runBatch	./internal/execquery/rowid_range.go
 gocognit	35	execquery	(*SelectEngine).orderJoinRightByAutomaticIndex	./internal/execquery/select_join_plan.go
 gocognit	34	execquery	(*SelectEngine).joinGroupColumnNames	./internal/execquery/select_join_validate_part3.go
@@ -94,8 +93,6 @@ gocyclo	16	execexpr	(*Evaluator).evalBinaryOp	./internal/execexpr/expression_row
 gocyclo	22	execquery	(*SelectEngine).bestIndexForRowCount	./internal/execquery/bestindex.go
 gocyclo	30	execquery	(*SelectEngine).forEachOrderServingIndex	./internal/execquery/explain_index.go
 gocyclo	42	execquery	(*SelectEngine).stat4RangeSelectivity	./internal/execquery/explain_index.go
-gocyclo	36	execquery	(*SelectEngine).queryEachLiveJoin	./internal/execquery/query_each.go
-gocyclo	17	execquery	queryEachLiveJoinEligible	./internal/execquery/query_each.go
 gocyclo	19	execquery	scanSpanIdentStart	./internal/execquery/select_colname_modes.go
 gocyclo	19	execquery	(*SelectEngine).execRealTableSelect	./internal/execquery/select_exec.go
 gocyclo	21	execquery	ForEachExprChild	./internal/execquery/select_expr.go
