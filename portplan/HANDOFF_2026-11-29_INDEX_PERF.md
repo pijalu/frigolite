@@ -1,6 +1,6 @@
-# Handover 2026-11-29 — index/scan perf unit, levers 1-2 landed
+# Handover 2026-11-29 — index/scan perf unit, levers 1-3 landed
 
-## State: MID-UNIT (levers 1-2 of 5 landed; levers 3-5 remain)
+## State: MID-UNIT (levers 1-3 of 5 landed; levers 4-5 remain)
 
 Plan: **[portplan/PLAN_2026-11-29_INDEX_PERF.md](portplan/PLAN_2026-11-29_INDEX_PERF.md)**
 — the fresh paired measurements, per-phase profile evidence, and the ranked
@@ -62,20 +62,24 @@ lever list. Everything below references it.
 - `go build ./...`, vet, staticcheck (internal/pager), package tests
   (pager/btree/storage), SOLID all green.
 
-## Restart point: lever 3 — indexed-update per-statement planning
+8. **Lever 3 LANDED (01feda78b)**: indexed-update probe parses memoized —
+   `scanIndexCandidates` installs its comparator through the write path's
+   `ikiOrder` stamp-guarded memo (was a full per-statement CREATE INDEX
+   parse chain, ~19% of engine CPU); `planUpdateSeek`'s whole-DDL ToUpper
+   WITHOUT ROWID gate is now the `wrBroad*` stamp-guarded slot; the dead
+   `installIndexOrder` removed. Phase-isolated A/B 182.9k → 199.2k ops/s =
+   **1.089×** (two dead-stable rounds); full coverage gate NEW=0 at 67.9%.
 
-`collectUpdateChanges` is 58% of the indexed-update engine window
-(`/tmp/pp3/indexed-update.cpu.prof`, or re-profile with the committed
-harness: `ONLYPHASE=indexed-update CPUPROFILE=... MEMPROFILE=... go run .
--index -reps 1 -rows 50000 -point-ops 1000000` — fresh table, real seeks).
-Inside it: `planUpdateSeek` → `seekCandidateRowIDs` 0.82s + row-id maps
-(`seekUpdateChangesMaps`), and per-statement `strings.ToUpper` from
-`planUpdateSeek` / `indexColumnListText` / `parseIndexKeyCols` /
-`parseIndexKeySortFlags`. The 11-26 unit precomputed `indexDef.KeyColls`
-but only migrated the `seekIndexFor` caller; migrate the remaining callers
-onto the existing fingerprint-guarded cache (general mechanism,
-plan/GUIDELINES.md §1j) and remove the per-statement candidate re-scan.
-Gap at HEAD: 3.3× vs sqlite (125k → 418k ops/s, full-run shape).
+## Restart point: lever 4 — indexed-select per-statement planning
+
+`selectIndexSeekPlanFor` is 22% of the indexed-select engine window
+(`/tmp/pp3/indexed-select.cpu.prof`; re-profile with the committed harness:
+`ONLYPHASE=indexed-select CPUPROFILE=... MEMPROFILE=... go run . -index
+-reps 1 -rows 50000 -point-ops 1000000`). The path is already
+allocation-lean (62 allocs/stmt), so the win is CPU-shape: memoize the
+remaining per-statement plan work (the whereref-shape memo pattern —
+pointer/stamp-keyed, refusal-safe) or the `bestIndexForRowCount` walk.
+Gap at HEAD: 3.2× vs sqlite (169k → 537k ops/s, full-run shape).
 
 ## Then
 
@@ -83,8 +87,8 @@ Gap at HEAD: 3.3× vs sqlite (125k → 418k ops/s, full-run shape).
   `planUpdateSeek`/`indexColumnListText`/`parseIndexKey*`; kill the
   per-statement `strings.ToUpper` + `seekCandidateRowIDs` re-scan (58% of
   engine, `pp3/indexed-update.cpu.prof`).
-- Lever 4 (indexed-select): memoize the remaining `selectIndexSeekPlanFor`
-  work (22% of engine; allocation-lean already at 62 allocs/stmt).
+- Lever 5 (group-by, insert): `evalAggregatesGroupBy` 62% of engine and
+  `InsertCell` ~50% need deeper attribution before planning.
 - Residual count-star headroom (6.4× vs sqlite after lever 2) needs a
   cursor-walk count (C's parent-stack shape, direct page refs instead of
   per-page map lookups) — bigger btree change, plan it as its own slice

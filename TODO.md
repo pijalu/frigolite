@@ -260,8 +260,8 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    parse-memo fingerprint per visit (**1.23×** count-star, full gate
    NEW=0); plus the phase-isolated profiling mode in the committed
    perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers
-   3-5 (indexed-update collect/ToUpper — restart point with recipe,
-   indexed-select plan memo, group-by/insert attribution) planned in
+   4-5 (indexed-select plan memo — restart point with recipe,
+   group-by/insert attribution) planned in
    `portplan/PLAN_2026-11-29_INDEX_PERF.md`; handoff
    `portplan/HANDOFF_2026-11-29_INDEX_PERF.md`.
 1. **QUALITY — repo-wide gate debt**: `tools/quality_gate.sh` exits 1 with
