@@ -994,45 +994,63 @@ func binaryFormatFields(format string, valueArgs []string) ([]byte, error) {
 	var out []byte
 	pos := 0
 	for k := 0; k < len(format); {
-		// A field is a letter optionally followed by a count: digits
-		// (repeat that many times) or `*` (consume the whole list).
-		letter := format[k]
-		k++
-		count, star := 1, false
-		if k < len(format) && (format[k] == '*' || format[k] >= '0' && format[k] <= '9') {
-			if format[k] == '*' {
-				star = true
-				k++
-			} else {
-				start := k
-				for k < len(format) && format[k] >= '0' && format[k] <= '9' {
-					k++
-				}
-				n, err := strconv.Atoi(format[start:k])
-				if err != nil {
-					return nil, fmt.Errorf("bad field specifier %q", format)
-				}
-				count = n
-			}
+		letter, count, next, star, err := parseBinaryFieldSpec(format, k)
+		if err != nil {
+			return nil, err
 		}
 		switch letter {
 		case 'c':
-			if star || pos+count > len(list) {
-				count = len(list) - pos
+			out, pos, err = appendBinaryCharField(out, list, pos, count, star)
+			if err != nil {
+				return nil, err
 			}
-			for k := 0; k < count; k++ {
-				v, err := strconv.Atoi(strings.TrimSpace(list[pos+k]))
-				if err != nil {
-					return nil, fmt.Errorf("expected integer but got %q", list[pos+k])
-				}
-				out = append(out, byte(v))
-			}
-			pos += count
 		default:
 			return nil, fmt.Errorf("unsupported binary field %q", string(letter))
 		}
+		k = next
 	}
 	return out, nil
+}
+
+// parseBinaryFieldSpec reads one field letter and its optional count suffix.
+// A digit count repeats that many times; `*` consumes the whole value list.
+func parseBinaryFieldSpec(format string, k int) (letter byte, count int, next int, star bool, err error) {
+	letter = format[k]
+	next = k + 1
+	count = 1
+	if next >= len(format) || (format[next] != '*' && (format[next] < '0' || format[next] > '9')) {
+		return letter, count, next, star, nil
+	}
+	if format[next] == '*' {
+		star = true
+		next++
+		return letter, count, next, star, nil
+	}
+	start := next
+	for next < len(format) && format[next] >= '0' && format[next] <= '9' {
+		next++
+	}
+	n, err := strconv.Atoi(format[start:next])
+	if err != nil {
+		return 0, 0, 0, false, fmt.Errorf("bad field specifier %q", format)
+	}
+	return letter, n, next, star, nil
+}
+
+// appendBinaryCharField packs one `c` field. Star and an over-long digit
+// count consume the remaining list; TCL truncates each integer to low 8 bits.
+func appendBinaryCharField(out []byte, list []string, pos, count int, star bool) ([]byte, int, error) {
+	if star || pos+count > len(list) {
+		count = len(list) - pos
+	}
+	for k := 0; k < count; k++ {
+		v, err := strconv.Atoi(strings.TrimSpace(list[pos+k]))
+		if err != nil {
+			return nil, pos, fmt.Errorf("expected integer but got %q", list[pos+k])
+		}
+		out = append(out, byte(v))
+	}
+	return out, pos + count, nil
 }
 
 // runtimeCommandHead reports the head word when the command text starts with

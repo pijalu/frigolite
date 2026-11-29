@@ -1,6 +1,5 @@
 gocognit	31	exec	(*Engine).viewStarSourceDefs	./internal/exec/pragma_table_views.go
 gocognit	31	pager	(*Pager).CheckExternalFile	./internal/pager/external.go
-gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	20	btree	(*BTree).balanceIndexLeafSplit	./internal/btree/btree_index_balance_leaf.go
 gocyclo	17	btree	(*BTree).commitIndexBalanceParent	./internal/btree/btree_index_balance_window.go
@@ -45,7 +44,6 @@ gocyclo	16	vtab	moduleCommandWords	./internal/vtab/tclcmd_callback.go
 gocyclo	16	frigolite	collectStmtReadTables	./stmt.go
 gocyclo	18	main	processTestFile	./tools/tclconvert/main.go
 gocyclo	17	tcl	(*Interp).rewriteEmbeddedQueryExpr	./tools/tclconvert/tcl/interp_cmds.go
-gocyclo	17	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	commandSQLite3	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	17	tcl	parseTclFormatSpec	./tools/tclconvert/tcl/interp_cmds.go
