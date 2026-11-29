@@ -493,8 +493,24 @@ func (e *SelectEngine) joinArmSearchColumn(arm sql.Expr, rightNames map[string]b
 // statementOperandScope returns the current statement's FROM scope: the
 // operand tokens (alias-or-name, lower-cased) and the union of their column
 // names — the references a correlated bound must NOT resolve to (a join
-// sibling's column is bound only at its own loop level).
+// sibling's column is bound only at its own loop level). Served from the
+// shape memo when the statement has one (the scope is a pure function of
+// the statement structure and the schema, both guarded by the entry's
+// fingerprint); consumers treat the shared map as read-only.
 func (e *SelectEngine) statementOperandScope(s *sql.SelectStmt) ([]string, map[string]bool) {
+	if ent := e.shapeEntryFor(s); ent != nil {
+		if !ent.operandDone {
+			ent.operandTokens, ent.operandCols = e.statementOperandScopeUncached(s)
+			ent.operandDone = true
+		}
+		return ent.operandTokens, ent.operandCols
+	}
+	return e.statementOperandScopeUncached(s)
+}
+
+// statementOperandScopeUncached is statementOperandScope's walk (the
+// memo-ineligible statements' path).
+func (e *SelectEngine) statementOperandScopeUncached(s *sql.SelectStmt) ([]string, map[string]bool) {
 	var tokens []string
 	cols := make(map[string]bool)
 	addOperand := func(ref sql.TableRef, defs []sql.ColumnDef) {

@@ -262,9 +262,10 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    perfbench (`ONLYPHASE`/`CPUPROFILE`/`MEMPROFILE`). Remaining levers (2026-11-30, fresh paired table in
    PLAN_2026-11-30_STREAM_GROUPBY.md): group-by 1.48x (slice 1 landed),
    scan ~1.13x (offset gate + single-slot lane fusion landed 1.29x/1.85x),
-   indexed-select 2.56x (stat-probe + KeyInfo memo pair landed 1.19x),
-   indexed-update ~3x (probe memo landed), count-star 6.95x, point-delete
-   landed 1.20x / indexed-delete 1.10x via the packed-vs-unpacked
+   indexed-select ~2.0x (stat-probe + KeyInfo memo pair 1.19x + operand
+   scope shape memo 1.28x), indexed-update ~3x (probe memo landed),
+   count-star 6.95x, point-delete ~1.36x (unpacked comparator 1.20x +
+   operand scope memo), indexed-delete 1.10x via the packed-vs-unpacked
    comparator, insert ~4.4x (the insert-probe descent landed 1.10x)
    (index maintenance; balanceIndexLeafSplit 70% of InsertCell), scan
    lane fusion queued. Restart recipes in

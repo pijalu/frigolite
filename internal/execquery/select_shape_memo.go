@@ -62,6 +62,15 @@ type selectShapeEntry struct {
 	seekDone    bool
 	seekEq      bool
 	seekLitExpr sql.Expr
+
+	// operandDone records the statement's FROM operand scope
+	// (statementOperandScope: the alias-or-name tokens + the union of the
+	// operands' column names — a pure function of the statement structure
+	// and the schema, both guarded: the entry's gen fingerprint and the
+	// census gate). Consumers treat the shared map as read-only.
+	operandDone   bool
+	operandTokens []string
+	operandCols   map[string]bool
 }
 
 // shapeEntryFor returns the statement's shape-memo entry, building it on

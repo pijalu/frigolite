@@ -129,6 +129,22 @@ Evidence: insert A/B 188.4k median → 207.6k = **1.10×** (gap 4.94× →
 ~4.4×); byte-identical file A/B; btree + execdml tests green; two gate
 runs bracketed the fallback bug (NEW=1 before the fix, **NEW=0 after**).
 
+## Operand-scope shape memo LANDED (2026-11-30)
+
+statementOperandScope — the FROM scope the correlated-bound check reads —
+built a fresh column-name map + walked the schema per statement (14% of a
+point-select's engine window, ~5.6% of indexed-select's). The scope is a
+pure function of the statement structure and the schema, so it joins the
+shape memo: `selectShapeEntry.operandDone/operandTokens/operandCols`
+(fingerprint + census guarded exactly like the other shape verdicts);
+memo-ineligible statements keep the walk. All consumers treat the shared
+map read-only (membership lookups + iteration).
+
+Evidence: point-select A/B 633.6k -> 755.7k ops/s median = **1.19×**
+(gap 1.59× -> ~1.36×); indexed-select 206.1k -> 264.7k = **1.28×** (gap
+2.56× -> ~2.0×); execquery tests green; full coverage gate NEW=0 at
+67.9%.
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:
