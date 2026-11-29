@@ -1,0 +1,63 @@
+# Plan 2026-11-30 — indexed-insert cost (buffer diet first, density parked)
+
+Consumes the insert 4.94× gap (the biggest remaining single-site lane,
+PLAN_2026-11-30_STREAM_GROUPBY.md's paired table). Measure-first;
+behavior-preserving; general mechanisms only.
+
+## Attribution (2026-11-30 profiles)
+
+- The gap is the SECONDARY-INDEX write path: `ONLYPHASE=insert -rows 50000`
+  WITHOUT `-index` runs 543k ops/s (near the oracle's 912k with-index
+  pace); with `CREATE INDEX i1` it is 179-185k vs 912k = 4.94×.
+- CPU (100k rows, phase-isolated): `BTree.InsertCell` 16.7% cum, and 70%
+  of that is `balanceIndexLeafSplit` → `planIndexLeafSplit` →
+  `gatherPreparedIndexLeafWindow` → `gatherIndexLeafWindow` (the S66-era
+  split/balance window machinery). `compareKey` only 3.3% — the comparator
+  is NOT the hot site (R14 §6.1's decode-free comparator, validated but
+  never landed, targets a now-minor site).
+- Allocations: `growslice` callers are `gatherIndexLeafWindow` (67%) and
+  `readCellsForSplit` (33%); the window allocates per split —
+  `coff/cntOld/used` slices, `staging` appends, `w.all`/`w.sizes` appends
+  per cell, one `storage.ParsePage` per gathered page. The rest of the
+  phase window is GC machinery (spanSet.push, mallocgc).
+
+## Lever B — split-window buffer diet (this unit)
+
+Extend the existing `acquireSplitStaging` pooling pattern to the whole
+`indexLeafWindow`: pool the window struct itself, pre-size `all`/`sizes`/
+`coff`/`cntOld`/`used`/`staging` from `len(g.pages)` and the gathered
+cells' known bounds, and reuse across splits. Buffer-only change: every
+split decision (sort, pack, cut keys, page writes) is unchanged, so the
+b-tree layout must stay byte-identical.
+
+Verification:
+1. Byte-identical A/B (the R14 §8 method): identical op script over
+   int/text/DESC indexes → `cmp` the files — strongest proof the pack
+   decisions did not move.
+2. Phase-isolated `ONLYPHASE=insert -index` A/B vs a pre-slice worktree.
+3. Family failure-name diff (insert, dml, vacuum, index families) +
+   full coverage gate.
+4. btree package tests (the S66-era probes: densprobe, integrity per run).
+
+Expected: ~5-10% on indexed inserts (the GC share of the window); a
+modest lever — this is the LOW-RISK slice before anything structural.
+
+## Lever A — index-leaf density (parked, documented risk)
+
+Our index leaves are sparser than SQLite's (87.6% vs 91.6% fill; densprobe
+308 vs 299 pages; walckptnoop mxFrame 337 vs 298) — sparser pages mean
+more splits and deeper trees per insert, i.e. part of THIS gap is the
+density variance. Slices 1-2 (leaf spill + interior spill) landed
+identity-clean; slice 3 (the 3-old-sibling window) was attempted twice and
+REVERTED (PLAN_density_walckptnoop.md HANDOVER 2026-11-22 (2)): the
+redistribution's cut keys perturb every downstream split's medians, and
+the leaf attempt left an unresolved unsorted-leaf corruption. Resume only
+with the full probe set (AV dup check + integrity_check per run) and the
+two known draft-bug fixes; do not evaluate on the target metric alone.
+
+## Order
+
+1. Lever B (buffer diet) — small, verifiable, banked.
+2. Re-measure; if the gap remains >3×, evaluate Lever A's resume against
+   the recorded risk, or accept the residual as the S66-accepted variance
+   with the paired-table note updated.
