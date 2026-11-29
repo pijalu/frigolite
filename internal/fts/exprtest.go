@@ -675,8 +675,7 @@ func fts3ExprBalanceBranch(root *fts3ExprNode, eType, maxDepth int) (*fts3ExprNo
 		if err != nil {
 			return nil, err
 		}
-		p, err = fts3ExprBalancePairLeaves(leaves, eType, balanced, maxDepth)
-		if err != nil {
+		if err := fts3ExprBalancePairLeaves(leaves, eType, balanced, maxDepth); err != nil {
 			return nil, err
 		}
 		if parent == nil {
@@ -697,11 +696,11 @@ func fts3ExprBalanceLeftLeaf(p *fts3ExprNode, eType int) *fts3ExprNode {
 }
 
 // fts3ExprBalancePairLeaves inserts a balanced subtree into the level list.
-func fts3ExprBalancePairLeaves(leaves []*fts3ExprNode, eType int, p *fts3ExprNode, maxDepth int) (*fts3ExprNode, error) {
+func fts3ExprBalancePairLeaves(leaves []*fts3ExprNode, eType int, p *fts3ExprNode, maxDepth int) error {
 	for level := 0; p != nil && level < maxDepth; level++ {
 		if leaves[level] == nil {
 			leaves[level] = p
-			return nil, nil
+			return nil
 		}
 		free := &fts3ExprNode{eType: eType}
 		free.left = leaves[level]
@@ -712,9 +711,9 @@ func fts3ExprBalancePairLeaves(leaves []*fts3ExprNode, eType int, p *fts3ExprNod
 		leaves[level] = nil
 	}
 	if p != nil {
-		return nil, &fts3ExprError{msg: "FTS expression tree is too large"}
+		return &fts3ExprError{msg: "FTS expression tree is too large"}
 	}
-	return nil, nil
+	return nil
 }
 
 // fts3ExprBalanceDetachParent removes a consumed parent from the old tree.
