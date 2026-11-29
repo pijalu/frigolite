@@ -494,3 +494,32 @@ func cheapestOtherLoop(list []pricedLoop) int {
 	}
 	return best
 }
+
+// scanLoopRowidOrderFallback replaces an index/skip-scan loop with a plain
+// table scan when the ORDER BY is led by rowid: the table scan delivers that
+// order for free, while the index loop would pay for the temp b-tree sort.
+func (e *SelectEngine) scanLoopRowidOrderFallback(t queryTable, s *sql.SelectStmt, loop scanLoop, nRow int64) (scanLoop, bool) {
+	if (loop.kind == loopIndex || loop.kind == loopSkipScan) && e.orderByRowidLeadingName(s) {
+		return scanLoop{kind: loopNone, bestEst: float64(nRow), nRow: float64(nRow)}, true
+	}
+	return loop, false
+}
+
+// coveringOrderWalkReplacement returns the covering index walk that delivers
+// the full ORDER BY when the chosen seek does not and the walk is cheaper than
+// seek+sorter (where.c's wherePathSolver candidate price). The second result
+// reports whether a replacement was found.
+func (e *SelectEngine) coveringOrderWalkReplacement(t queryTable, s *sql.SelectStmt, loop scanLoop) (scanLoop, bool) {
+	if loop.kind != loopIndex || !loop.seek || len(s.OrderBy) == 0 ||
+		s.Union != nil || len(s.Joins) != 0 || len(s.GroupBy) != 0 || s.Distinct {
+		return loop, false
+	}
+	if _, sat := e.indexLoopOrderSatisfied(t, loop, s); sat {
+		return loop, false
+	}
+	walk, ok := e.coveringOrderIndexToken(t, s)
+	if !ok || !e.orderServingWalkCheaper(t, s, loop, walk) {
+		return loop, false
+	}
+	return scanLoop{kind: loopIndex, token: walk, bestEst: loop.bestEst, nRow: loop.nRow}, true
+}

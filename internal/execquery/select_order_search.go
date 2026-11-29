@@ -75,28 +75,14 @@ func (e *SelectEngine) scanLoopForRowCount(t queryTable, s *sql.SelectStmt, nRow
 			return scanLoop{}, err
 		}
 		if loop.kind != loopNone {
-			// An ORDER BY led by the rowid is delivered for free by the table
-			// scan; a secondary-index loop would need the temp-b-tree sort,
-			// which where.c prices into every non-delivering loop — the scan
-			// always wins (the IPK loop keeps rowid order itself).
-			if (loop.kind == loopIndex || loop.kind == loopSkipScan) && e.orderByRowidLeadingName(s) {
-				return scanLoop{kind: loopNone, bestEst: float64(nRow), nRow: float64(nRow)}, nil
+			// An ORDER BY led by rowid is delivered free by the table scan;
+			// otherwise where.c's wherePathSolver may prefer an ORDER-BY-
+			// serving covering walk over a seek that needs a temp b-tree.
+			if replacement, ok := e.scanLoopRowidOrderFallback(t, s, loop, nRow); ok {
+				return replacement, nil
 			}
-			// where.c's wherePathSolver: an ORDER-BY-serving covering index
-			// walk is a candidate loop, and the seek path that does not
-			// deliver the order pays the sorter — the walk wins whenever its
-			// run undercuts the seek+sorter path (where-6.7.x: WHERE b>0
-			// ORDER BY a over the analyzed t3 plans the covering t3acb walk,
-			// not the t3bc seek plus a temp b-tree).
-			if loop.kind == loopIndex && loop.seek && len(s.OrderBy) > 0 &&
-				s.Union == nil && len(s.Joins) == 0 && len(s.GroupBy) == 0 && !s.Distinct {
-				if _, sat := e.indexLoopOrderSatisfied(t, loop, s); !sat {
-					if walk, ok := e.coveringOrderIndexToken(t, s); ok &&
-						e.orderServingWalkCheaper(t, s, loop, walk) {
-						return scanLoop{kind: loopIndex, token: walk,
-							bestEst: loop.bestEst, nRow: loop.nRow}, nil
-					}
-				}
+			if replacement, ok := e.coveringOrderWalkReplacement(t, s, loop); ok {
+				return replacement, nil
 			}
 			return loop, nil
 		}
@@ -831,8 +817,6 @@ func (e *SelectEngine) orderByConsumedByLoop(tables []queryTable, s *sql.SelectS
 	}
 	return e.sortCoveredByIndex(tables, s, orderByCols(s))
 }
-
-
 
 
 
