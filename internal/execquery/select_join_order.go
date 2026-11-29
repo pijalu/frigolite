@@ -23,17 +23,17 @@ import (
 // where.c's WhereLoop for one path slot, carrying the executor's actual
 // scan shape for the operand.
 type joinDeliveryLoop struct {
-	operand  int    // the FROM operand this loop drives (0 = the base)
-	token    string // the operand's reference token (alias, else name)
-	real     string // the real table name for schema lookups ("" when not one)
-	kind     int    // loopNone / loopIPK / loopIndex (the executor's loop)
-	idx      string // the driving index token (loopIndex)
-	seek     bool   // the loop positions (a SEARCH) rather than walking whole
-	nEq      int    // the equality-bound prefix length (loopIndex seek)
-	oneRow   bool   // at most one row (an INTEGER PRIMARY KEY equality seek)
-	orLoop   bool   // an OR-branch row source (WHERE_MULTI_OR never delivers)
-	withoutRowid bool // the operand is a WITHOUT ROWID table (no rowid tail)
-	backward bool   // OUT: the walk direction this loop's delivery used
+	operand      int    // the FROM operand this loop drives (0 = the base)
+	token        string // the operand's reference token (alias, else name)
+	real         string // the real table name for schema lookups ("" when not one)
+	kind         int    // loopNone / loopIPK / loopIndex (the executor's loop)
+	idx          string // the driving index token (loopIndex)
+	seek         bool   // the loop positions (a SEARCH) rather than walking whole
+	nEq          int    // the equality-bound prefix length (loopIndex seek)
+	oneRow       bool   // at most one row (an INTEGER PRIMARY KEY equality seek)
+	orLoop       bool   // an OR-branch row source (WHERE_MULTI_OR never delivers)
+	withoutRowid bool   // the operand is a WITHOUT ROWID table (no rowid tail)
+	backward     bool   // OUT: the walk direction this loop's delivery used
 }
 
 // joinInnerPick is the delivery pick for one inner join operand: the index
@@ -65,11 +65,11 @@ type joinDeliveryOperand struct {
 // the single-table orderTerm plus the operand identity and the expression's
 // operand usage (the mark-off's mask inputs).
 type joinOrderTerm struct {
-	orderTerm        // col, desc, collate, nullsFirst/Last, sat
-	operand  int            // the operand a bare-column term belongs to
-	usage    []bool         // operand usage of the term's expression
-	isConst  bool           // the term's expression is constant (no operands, no subquery)
-	ref      *sql.ColumnRef // non-nil for bare-column terms
+	orderTerm                // col, desc, collate, nullsFirst/Last, sat
+	operand   int            // the operand a bare-column term belongs to
+	usage     []bool         // operand usage of the term's expression
+	isConst   bool           // the term's expression is constant (no operands, no subquery)
+	ref       *sql.ColumnRef // non-nil for bare-column terms
 }
 
 // joinPoolEntry is one AND conjunct of the delivery pool (the statement
@@ -83,100 +83,15 @@ type joinPoolEntry struct {
 // verdict and the inner picks. nil = no claim (the comparator sort stays
 // responsible — the pre-P2 behavior).
 func (e *SelectEngine) buildJoinDeliveryPlan(s *sql.SelectStmt, baseDefs []sql.ColumnDef) *joinDeliveryPlan {
-	if len(s.Joins) == 0 || len(s.OrderBy) == 0 || s.Union != nil ||
-		len(s.GroupBy) > 0 || s.Having != nil || s.Distinct ||
-		s.From.Subquery != nil || s.From.Name == "" || e.ctx.ReverseUnordered() {
+	if !e.joinDeliveryStatementEligible(s) || !joinDeliveryJoinsEligible(s) {
 		return nil
 	}
-	// All-inner plain joins only: outer-join NULL padding and USING/NATURAL
-	// merges are outside the walk (the sorter owns those statements). A
-	// derived/group operand stays in the loop list — C stops the walk at
-	// obDone, so a non-deliverable inner loop only voids the claim when the
-	// walk actually reaches it.
-	for i := range s.Joins {
-		join := &s.Joins[i]
-		jt := strings.ToUpper(join.JoinType)
-		if strings.Contains(jt, "LEFT") || strings.Contains(jt, "RIGHT") || strings.Contains(jt, "FULL") {
-			return nil
-		}
-		if len(join.Using) > 0 || isNaturalJoinType(join.JoinType) {
-			return nil
-		}
-	}
-	ops := e.joinDeliveryOperands(s, baseDefs)
-	if ops == nil {
+	ops, pool, terms, ok := e.joinDeliveryPlanInputs(s, baseDefs)
+	if !ok {
 		return nil
 	}
-	pool := e.joinDeliveryPool(s, ops)
-	if pool == nil {
-		return nil
-	}
-	terms := e.joinDeliveryTerms(s, s.OrderBy, ops)
-	if terms == nil {
-		return nil
-	}
-	loops := make([]joinDeliveryLoop, 0, len(s.Joins)+1)
-	// Loop 0: the recorded base pick (what the executor actually ran); a
-	// statement that never reached joinBaseScanRows (empty-base
-	// short-circuit shapes) records nothing — the plain table scan shape.
-	if e.joinBaseLoop != nil {
-		loops = append(loops, *e.joinBaseLoop)
-	} else {
-		loops = append(loops, joinDeliveryLoop{kind: loopNone, withoutRowid: e.operandIsWithoutRowid(s.From.Name)})
-	}
-	loops[0].operand = 0
-	loops[0].token = strings.ToLower(ops[0].tokens[0])
-	if loops[0].real == "" {
-		loops[0].real = s.From.Name
-	}
-	// Inner loops: a real-table operand's delivery pick (the ORDER-BY-
-	// serving walk, else the cost covering walk, else the table walk);
-	// anything else cannot deliver (its rows have no defined b-tree order).
-	picks := make([]*joinInnerPick, len(s.Joins))
-	for i := range s.Joins {
-		op := &ops[i+1]
-		loop := joinDeliveryLoop{operand: i + 1, token: strings.ToLower(op.tokens[0]), real: op.real}
-		if op.real == "" {
-			// A derived/view/vtab operand's rows have no b-tree order the
-			// walk can name: C's loop for it carries no index (u.btree.
-			// pIndex == 0) — the analysis gives up when it reaches it.
-			loop.orLoop = true
-			loops = append(loops, loop)
-			continue
-		}
-		loop.withoutRowid = e.operandIsWithoutRowid(op.real)
-		if e.joinOrArmConjunctForClaim(s, i, ops) != nil {
-			// The operand's loop is an OR-branch row source (C's OR loop
-			// carries no index): the walk gives up when it reaches it.
-			loop.orLoop = true
-			loops = append(loops, loop)
-			continue
-		}
-		loop.idx, loop.kind = e.joinInnerOrderPick(s, i+1, op, terms, pool, ops)
-		if loop.kind == loopIndex {
-			picks[i] = &joinInnerPick{idxName: loop.idx}
-		}
-		loops = append(loops, loop)
-	}
-	delivered := e.joinWalkOrder(loops, terms, pool, ops)
-	if delivered && loops[0].backward {
-		// The executor's base loop only runs forward (the seek/walk/scan
-		// paths have no reverse machinery): a backward-delivering base
-		// keeps the sorter (where.c would flip the scan — carded).
-		delivered = false
-	}
-	if !delivered {
-		return nil
-	}
-	// Delivered: fix each inner pick's direction from its loop's walk (the
-	// walk that consumed the terms is the order the rows emerge in; a walk
-	// that consumed nothing is C's forward covering walk).
-	for i := range loops[1:] {
-		if picks[i] != nil {
-			picks[i].backward = loops[i+1].backward
-		}
-	}
-	return &joinDeliveryPlan{delivered: true, picks: picks}
+	loops, picks := e.joinDeliveryLoops(s, ops, terms, pool)
+	return e.joinDeliveryFinish(loops, picks, terms, pool, ops)
 }
 
 // joinDeliveryOperands builds the FROM operand list: the base plus one per

@@ -44,7 +44,6 @@ gocyclo	19	execquery	(*SelectEngine).execRealTableSelect	./internal/execquery/se
 gocyclo	21	execquery	ForEachExprChild	./internal/execquery/select_expr.go
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
 gocyclo	19	execquery	(*SelectEngine).selectIndexSeekPlanFor	./internal/execquery/select_index_seek.go
-gocyclo	30	execquery	(*SelectEngine).buildJoinDeliveryPlan	./internal/execquery/select_join_order.go
 gocyclo	24	execquery	(*SelectEngine).joinBaseScanRows	./internal/execquery/select_join_scan.go
 gocyclo	17	execquery	(*SelectEngine).joinBaseWalkCandidate	./internal/execquery/select_join_scan.go
 gocyclo	19	execquery	(*SelectEngine).runJoinNestedLoop	./internal/execquery/select_join.go

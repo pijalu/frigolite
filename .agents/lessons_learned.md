@@ -3302,3 +3302,11 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   `internal/fts/exprtest.go:662 SA4006 value never used`. In ratchet units,
   confirm HEAD reproduces that exact finding and do not treat it as a
   refactor regression; still run it and record the parity check.
+- When a helper extraction would push a touched file past the 1000-line hard
+  cap, put the new helpers in a sibling file in the same package. Keeping
+  the original function as a thin coordinator preserves call sites while
+  the helpers stay independently measurable against strict thresholds.
+- Inverting a long eligibility `if ... { return nil }` into a positive
+  guard helper needs full De Morgan care (every `!= nil` becomes `== nil`,
+  every `> 0` becomes `== 0`); harness failure-set parity catches a missed
+  term that compiles cleanly.
