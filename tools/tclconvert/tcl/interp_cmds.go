@@ -876,36 +876,12 @@ func (i *Interp) finishSet(queryVar string, args []string, localVars map[string]
 // when the expression embeds no (single) query substitution; the caller
 // keeps the original text then.
 func (i *Interp) rewriteEmbeddedQueryExpr(inner string) (string, bool) {
-	depth, start := 0, -1
-	spanStart, spanEnd := 0, 0
-	matchedCmd := ""
-	found := 0
-	for pos := 0; pos < len(inner); pos++ {
-		switch inner[pos] {
-		case '[':
-			if depth == 0 {
-				start = pos
-			}
-			depth++
-		case ']':
-			depth--
-			if depth == 0 && start >= 0 {
-				cmd := strings.TrimSpace(inner[start+1 : pos])
-				if strings.HasPrefix(cmd, "db eval ") || strings.HasPrefix(cmd, "db one ") ||
-					strings.HasPrefix(cmd, "db onecolumn ") || strings.HasPrefix(cmd, "execsql ") {
-					spanStart, spanEnd, matchedCmd = start, pos+1, cmd
-					found++
-				}
-				start = -1
-			}
-		}
-	}
-	if found != 1 || len(i.stmts) == 0 {
+	spanStart, spanEnd, matchedCmd, found := findEmbeddedQuerySpan(inner)
+	if found != 1 {
 		return inner, false
 	}
-	last := &i.stmts[len(i.stmts)-1]
-	if last.TestName != i.curTest || (last.Type != "exec" && last.Type != "query") ||
-		!isQueryStmt(firstStatement(last.SQL)) {
+	last, ok := i.embeddedQueryProbeStmt()
+	if !ok {
 		return inner, false
 	}
 	name := fmt.Sprintf("runtime_probe_%d", i.runtimeProbeCount)
@@ -918,6 +894,48 @@ func (i *Interp) rewriteEmbeddedQueryExpr(inner string) (string, bool) {
 	i.dynamicVars[name] = true
 	i.runtimeVars[name] = last.runtimeID
 	return inner[:spanStart] + "$" + name + inner[spanEnd:], true
+}
+
+// findEmbeddedQuerySpan locates the single bracketed command that reads an
+// embedded query (db eval/one/onecolumn or execsql). Nested brackets are
+// skipped; found counts all matching top-level commands.
+func findEmbeddedQuerySpan(inner string) (spanStart, spanEnd int, cmd string, found int) {
+	depth, start := 0, -1
+	for pos := 0; pos < len(inner); pos++ {
+		switch inner[pos] {
+		case '[':
+			if depth == 0 {
+				start = pos
+			}
+			depth++
+		case ']':
+			depth--
+			if depth == 0 && start >= 0 {
+				candidate := strings.TrimSpace(inner[start+1 : pos])
+				if strings.HasPrefix(candidate, "db eval ") || strings.HasPrefix(candidate, "db one ") ||
+					strings.HasPrefix(candidate, "db onecolumn ") || strings.HasPrefix(candidate, "execsql ") {
+					spanStart, spanEnd, cmd = start, pos+1, candidate
+					found++
+				}
+				start = -1
+			}
+		}
+	}
+	return spanStart, spanEnd, cmd, found
+}
+
+// embeddedQueryProbeStmt returns the newest captured statement when it is a
+// query from the current test and can back a runtime probe variable.
+func (i *Interp) embeddedQueryProbeStmt() (*Stmt, bool) {
+	if len(i.stmts) == 0 {
+		return nil, false
+	}
+	last := &i.stmts[len(i.stmts)-1]
+	if last.TestName != i.curTest || (last.Type != "exec" && last.Type != "query") ||
+		!isQueryStmt(firstStatement(last.SQL)) {
+		return nil, false
+	}
+	return last, true
 }
 
 // commandBinary implements the `binary encode hex <string>` form
