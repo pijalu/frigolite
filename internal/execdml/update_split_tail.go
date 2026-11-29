@@ -400,6 +400,23 @@ func (e *DMLExecutor) seekUpdateChangesMaps(tree *btree.BTree, tableEntry *schem
 	return changes, rowMaps, true, nil
 }
 
+// tableSQLHasWithoutRowidClause is planUpdateSeek's broad WITHOUT ROWID
+// gate (index entries for such tables carry synthetic rowid zero; a
+// candidate seek cannot identify rows by rowid and would collapse them).
+// The check uppercases the whole CREATE TABLE text, so the memo slot makes
+// the schema-stamp-guarded verdict serve every statement of the same shape
+// (the ikiKeyInfo slot pattern) instead of re-running one ToUpper of the
+// full DDL per point-UPDATE.
+func (e *DMLExecutor) tableSQLHasWithoutRowidClause(sql string) bool {
+	stamp := e.databasesSchemaStamp()
+	if e.wrBroadStamp == stamp && e.wrBroadSQL == sql {
+		return e.wrBroadVal
+	}
+	v := strings.Contains(strings.ToUpper(sql), "WITHOUT ROWID")
+	e.wrBroadStamp, e.wrBroadSQL, e.wrBroadVal = stamp, sql, v
+	return v
+}
+
 // planUpdateSeek resolves the table and builds the point-lookup plan's
 // candidate rowids. indexDerived reports an INDEX-driven plan (a candidate
 // rowid whose table row is gone is corruption, where-25.x — a rowid-plan
@@ -412,7 +429,7 @@ func (e *DMLExecutor) planUpdateSeek(tableName string, rootPage uint32, colDefs 
 	}
 	// Index entries for WITHOUT ROWID tables carry synthetic rowid zero;
 	// candidate seeks cannot identify rows by rowid and would collapse them.
-	if strings.Contains(strings.ToUpper(te.SQL), "WITHOUT ROWID") {
+	if e.tableSQLHasWithoutRowidClause(te.SQL) {
 		return nil, nil, false, false
 	}
 	plan := e.planDMLSeek(te, colDefs, s.Where, scanName, e.currentDMLCtx)

@@ -287,8 +287,12 @@ func (e *DMLExecutor) scanIndexCandidates(plan *dmlSeekPlan, colDefs []sql.Colum
 	defer idxTree.Close() // tree and its probe cursor are function-local
 	// The candidate lookup descends the tree by VALUE order (SQLite's
 	// sqlite3BtreeIndexMoveto); install the same comparator the insert side
-	// ordered the tree with, which is what licenses the descent.
-	installIndexOrder(idxTree, plan.index.SQL, colDefs, e.collationLookup())
+	// ordered the tree with, which is what licenses the descent. The write
+	// path's iki memo (schema-stamp-guarded KeyInfo) serves the install: an
+	// uncached installIndexOrder re-parses the stored CREATE INDEX text —
+	// column list, per-key collations, sort flags — on every statement,
+	// which was ~19% of a real indexed-update phase's engine CPU.
+	e.ikiOrder(idxTree, *plan.index, colDefs, e.collationLookup())
 	seen := make(map[int64]bool)
 	for _, probe := range dmlIndexSeekProbes(plan) {
 		ids, err := idxTree.IndexKeyRowIDs(probe)

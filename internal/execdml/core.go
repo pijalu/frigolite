@@ -339,6 +339,14 @@ type DMLExecutor struct {
 	wrPlanDone  bool
 	wrPlanVal   wrTailPlan
 
+	// The wrBroad* slot memoizes planUpdateSeek's broad WITHOUT ROWID gate
+	// (tableSQLHasWithoutRowidClause): a pure function of the table's
+	// CREATE TABLE text, uppercased in full per statement otherwise. The
+	// stamp retires the entry on any schema change, like the iki slot.
+	wrBroadStamp uint64
+	wrBroadSQL   string
+	wrBroadVal   bool
+
 	// dmlStmtSeq/fpSeq/fpCache memoize the schema fingerprint per DML
 	// statement (schemaFingerprint): the memo guards read it several times
 	// per statement and the schema is frozen mid-statement.

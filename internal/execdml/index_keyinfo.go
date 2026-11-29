@@ -38,16 +38,6 @@ func IndexKeyInfo(indexSQL string, colDefs []sql.ColumnDef, lookup func(string) 
 	return btree.NewKeyInfo(len(names), names, flags)
 }
 
-// installIndexOrder equips an index b-tree with the collation-aware record
-// comparator for indexSQL's keys (a no-op when no KeyInfo can be built).
-func installIndexOrder(tree *btree.BTree, indexSQL string, colDefs []sql.ColumnDef, lookup func(string) func(a, b string) int) {
-	ki := IndexKeyInfo(indexSQL, colDefs, lookup)
-	if ki == nil {
-		return
-	}
-	tree.SetIndexKeyInfo(ki, indexOrderLookup(lookup))
-}
-
 // ikiKeyInfo is ikiOrder's read-only form: the memoized KeyInfo for
 // (schema stamp, context, index name) without installing it anywhere. It lets
 // a reader that needs the KeyInfo (the UNIQUE-conflict probe) share the parse

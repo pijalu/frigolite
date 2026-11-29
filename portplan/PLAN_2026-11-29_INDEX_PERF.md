@@ -74,7 +74,15 @@ cache, WHERE-shape memo, formatConditions skip — R14 §7 #3/#4/#5 landed).
    1.456B → 1.895B rows/s = **1.30×**.
 3. **indexed-update**: extend the 11-26 index-def cache to
    `planUpdateSeek`/`indexColumnListText`/`parseIndexKey*` callers; kill the
-   per-statement ToUpper + candidate re-scan.
+   per-statement ToUpper + candidate re-scan. IMPLEMENTED 2026-11-29:
+   `scanIndexCandidates` installs the probe comparator through the write
+   path's schema-stamp-guarded `ikiOrder` memo (was `installIndexOrder` = a
+   full per-statement CREATE INDEX parse chain — column list, per-key
+   collations, sort flags ≈ 19% of the phase's engine CPU), and
+   `planUpdateSeek`'s broad WITHOUT ROWID gate is a stamp-guarded memo slot
+   (`wrBroad*`, was a whole-DDL `strings.ToUpper` per statement). The
+   now-dead `installIndexOrder` is removed. Phase-isolated A/B:
+   182.9k → 199.2k ops/s = **1.089×** (two dead-stable rounds).
 4. **indexed-select**: memoize the remaining per-statement
    `selectIndexSeekPlanFor` work (shape-keyed, whereref-memo pattern).
 5. **group-by / insert**: deeper attribution needed before planning.
