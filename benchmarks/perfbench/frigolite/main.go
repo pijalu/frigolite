@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +36,45 @@ func main() {
 	withIndex := flag.Bool("index", false, "also measure shapes over a secondary index")
 	scanPasses := flag.Int("scan-passes", 20, "full-scan passes")
 	flag.Parse()
+
+	// ONLYPHASE=<phase> runs one phase per repetition (phases()).
+	// CPUPROFILE=<file> starts the CPU profile after the insert setup when
+	// ONLYPHASE names a non-insert phase, so the samples attribute the
+	// phase itself, not the seeding; MEMPROFILE=<file> sets
+	// runtime.MemProfileRate=1 (exact alloc counts) and writes the heap
+	// profile at exit. The recording shape is unchanged without the env
+	// vars.
+	onlyPhase = os.Getenv("ONLYPHASE")
+	cpuprofile := os.Getenv("CPUPROFILE")
+	if cpuprofile != "" {
+		f, err := os.Create(cpuprofile)
+		if err != nil {
+			panic(err)
+		}
+		defer f.Close()
+		defer pprof.StopCPUProfile()
+		if onlyPhase == "" || onlyPhase == "insert" {
+			if err := pprof.StartCPUProfile(f); err != nil {
+				panic(err)
+			}
+		} else {
+			cpuStart = cpuStartFn(f)
+		}
+	}
+	if mp := os.Getenv("MEMPROFILE"); mp != "" {
+		runtime.MemProfileRate = 1
+		defer func() {
+			f, err := os.Create(mp)
+			if err != nil {
+				panic(err)
+			}
+			defer f.Close()
+			runtime.GC()
+			if err := pprof.WriteHeapProfile(f); err != nil {
+				panic(err)
+			}
+		}()
+	}
 
 	o := options{rows: *rows, pointOps: *pointOps, fileOps: *fileOps,
 		scanPasses: *scanPasses, withIndex: *withIndex}
@@ -79,11 +120,56 @@ func runOnce(o options, out map[string][]float64) error {
 	}
 	b := &bench{db: db, o: o, out: out}
 	b.phases()
+	if onlyPhase != "" {
+		return nil
+	}
 	return filePhase(o, out)
+}
+
+// onlyPhase selects a single phase via ONLYPHASE ("" = all).
+var onlyPhase string
+
+// cpuStart defers the phase-isolated CPU profile start until after the
+// insert setup; nil when profiling started at process start.
+var cpuStart func()
+
+func cpuStartFn(f *os.File) func() {
+	return func() { _ = pprof.StartCPUProfile(f) }
 }
 
 func (b *bench) phases() {
 	b.insert()
+	if cpuStart != nil {
+		cpuStart()
+		cpuStart = nil
+	}
+	if onlyPhase != "" {
+		switch onlyPhase {
+		case "insert":
+		case "indexed-select":
+			b.indexedSelect()
+		case "indexed-update":
+			b.indexedUpdate()
+		case "indexed-delete":
+			b.indexedDelete()
+		case "scan":
+			b.scan()
+		case "count-star":
+			b.countStar()
+		case "group-by":
+			b.groupBy()
+		case "point-select":
+			b.pointSelect()
+		case "point-update":
+			b.pointUpdate()
+		case "point-delete":
+			b.pointDelete()
+		default:
+			fmt.Fprintf(os.Stderr, "unknown ONLYPHASE %q\n", onlyPhase)
+			os.Exit(2)
+		}
+		return
+	}
 	b.pointSelect()
 	b.batchPointSelect()
 	b.indexedSelect()
