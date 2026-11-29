@@ -102,10 +102,15 @@ func (c *ConstraintEnforcer) authFKCheckPass(kind string, entry *schema.Entry, o
 		return
 	}
 	colDefs := c.ctx.ParseColumnDefs(entry.Name, entry.SQL)
+	c.authFKCheckChildSide(kind, entry, ownCtx, colDefs, changedCols)
+	c.authFKCheckParentSide(kind, entry, ownCtx, colDefs, changedCols, singleRowInsert)
+}
 
-	// First loop: pTab as child. UPDATE skips constraints whose child key
-	// is unmodified (fkey.c:920-926); INSERT/DELETE pass aChange=0 and
-	// never skip.
+// authFKCheckChildSide fires the modified table's own FK read events.
+func (c *ConstraintEnforcer) authFKCheckChildSide(
+	kind string, entry *schema.Entry, ownCtx *DatabaseContext,
+	colDefs []sql.ColumnDef, changedCols []string,
+) {
 	for _, fk := range c.TableFKConstraints(entry, colDefs) {
 		if kind == "UPDATE" && !strings.EqualFold(fk.ParentRef, entry.Name) && !fkChildKeyModified(fk, changedCols) {
 			continue
@@ -116,45 +121,60 @@ func (c *ConstraintEnforcer) authFKCheckPass(kind string, entry *schema.Entry, o
 		}
 		c.authReadColumns(parentEntry.Name, parentCtx.Name, parentCols)
 	}
+}
 
-	// Second loop: pTab as parent. The scan's WHERE resolves the child key
-	// columns (resolve.c:842 via fkScanChildren).
+// authFKCheckParentSide fires the child-key reads for each database.
+func (c *ConstraintEnforcer) authFKCheckParentSide(
+	kind string, entry *schema.Entry, ownCtx *DatabaseContext,
+	colDefs []sql.ColumnDef, changedCols []string, singleRowInsert bool,
+) {
 	for _, childCtx := range c.ctx.DBList() {
-		if childCtx == nil || childCtx.Schema == nil {
+		c.authFKCheckParentDB(kind, entry, ownCtx, colDefs, childCtx, changedCols, singleRowInsert)
+	}
+}
+
+// authFKCheckParentDB fires the child-key reads for one database.
+func (c *ConstraintEnforcer) authFKCheckParentDB(
+	kind string, entry *schema.Entry, ownCtx *DatabaseContext, colDefs []sql.ColumnDef,
+	childCtx *DatabaseContext, changedCols []string, singleRowInsert bool,
+) {
+	if childCtx == nil || childCtx.Schema == nil {
+		return
+	}
+	entries, err := childCtx.Schema.GetEntries(schema.TypeTable)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if !strings.Contains(strings.ToUpper(ent.SQL), "REFERENCES") {
 			continue
 		}
-		entries, err := childCtx.Schema.GetEntries(schema.TypeTable)
-		if err != nil {
+		c.authFKCheckParentChildEntry(kind, entry, ownCtx, colDefs, ent, childCtx, changedCols, singleRowInsert)
+	}
+}
+
+// authFKCheckParentChildEntry fires one child table's referencing reads.
+func (c *ConstraintEnforcer) authFKCheckParentChildEntry(
+	kind string, entry *schema.Entry, ownCtx *DatabaseContext, colDefs []sql.ColumnDef,
+	ent *schema.Entry, childCtx *DatabaseContext, changedCols []string, singleRowInsert bool,
+) {
+	childColDefs := c.ctx.ParseColumnDefs(ent.Name, ent.SQL)
+	for _, fk := range c.TableFKConstraints(ent, childColDefs) {
+		pEntry, pCtx, rerr := c.fkResolveParent(childCtx, fk.ParentRef)
+		if rerr != nil || pCtx != ownCtx || !strings.EqualFold(pEntry.Name, entry.Name) {
 			continue
 		}
-		for _, ent := range entries {
-			if !strings.Contains(strings.ToUpper(ent.SQL), "REFERENCES") {
-				continue
-			}
-			childColDefs := c.ctx.ParseColumnDefs(ent.Name, ent.SQL)
-			for _, fk := range c.TableFKConstraints(ent, childColDefs) {
-				pEntry, pCtx, rerr := c.fkResolveParent(childCtx, fk.ParentRef)
-				if rerr != nil || pCtx != ownCtx || !strings.EqualFold(pEntry.Name, entry.Name) {
-					continue
-				}
-				// fkey.c:1025-1036: a single-row INSERT into a parent
-				// cannot cause or fix an immediate violation. UPDATE and
-				// DELETE statements pass isMultiWrite-equivalent (the
-				// row loop is a multi-write-capable statement), so the
-				// scan fires.
-				if kind == "INSERT" && singleRowInsert && !fk.Deferred && !c.ctx.DeferForeignKeys() {
-					continue
-				}
-				parentCols := fk.ParentCols
-				if len(parentCols) == 0 {
-					parentCols = c.fkParentPKColumns(entry, colDefs)
-				}
-				if kind == "UPDATE" && !columnsOverlap(parentCols, changedCols) {
-					continue
-				}
-				c.authReadColumns(ent.Name, childCtx.Name, fk.ChildCols)
-			}
+		if kind == "INSERT" && singleRowInsert && !fk.Deferred && !c.ctx.DeferForeignKeys() {
+			continue
 		}
+		parentCols := fk.ParentCols
+		if len(parentCols) == 0 {
+			parentCols = c.fkParentPKColumns(entry, colDefs)
+		}
+		if kind == "UPDATE" && !columnsOverlap(parentCols, changedCols) {
+			continue
+		}
+		c.authReadColumns(ent.Name, childCtx.Name, fk.ChildCols)
 	}
 }
 
