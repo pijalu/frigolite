@@ -669,15 +669,26 @@ func (i *Interp) AttachLateCallbackProcs() {
 // the `tvfs script xWrite` binding and the `proc xWrite {...}` definition
 // (walvfs-3.x), so neither in-flight seeding point sees it.
 func (i *Interp) PreScanCallbackTargets(src string) {
+	bodies := preScanProcBodies(src)
+	i.seedBoxGeometryCallbackTargets(src, bodies)
+	i.seedScriptCallbackTargets(src, bodies)
+}
+
+// preScanProcBodies collects every `proc` body in the source, keyed by its
+// unqualified name. Later redefinitions overwrite earlier ones, matching TCL.
+func preScanProcBodies(src string) map[string]string {
 	bodies := make(map[string]string)
 	for _, cmd := range parseCommands(src) {
 		if len(cmd) >= 4 && cmd[0].Text == "proc" {
 			bodies[strings.TrimPrefix(cmd[1].Text, "::")] = cmd[3].Text
 		}
 	}
-	// The box-geometry bundle's write targets (rtreedoc2's
-	// `set ::box_geom_calls 0` resets between the MATCH cases): the
-	// registered proc name and every later redefinition of it.
+	return bodies
+}
+
+// seedBoxGeometryCallbackTargets seeds the write targets of every proc
+// registered with register_box_geom (rtreedoc2 resets between MATCH cases).
+func (i *Interp) seedBoxGeometryCallbackTargets(src string, bodies map[string]string) {
 	boxProcs := map[string]bool{}
 	for _, cmd := range parseCommands(src) {
 		if len(cmd) >= 3 && cmd[0].Text == "register_box_geom" {
@@ -689,23 +700,33 @@ func (i *Interp) PreScanCallbackTargets(src string) {
 			i.seedCallbackTargets(body)
 		}
 	}
+}
+
+// seedScriptCallbackTargets seeds write targets from `script` bindings and
+// `db busy [list busy_handler ...]` callbacks.
+func (i *Interp) seedScriptCallbackTargets(src string, bodies map[string]string) {
 	for _, cmd := range parseCommands(src) {
 		if len(cmd) >= 3 && cmd[1].Text == "script" {
 			if body, ok := bodies[strings.TrimPrefix(cmd[2].Text, "::")]; ok {
 				i.seedCallbackTargets(body)
 			}
 		}
-		// `db busy [list busy_handler $mode $bm]` — the busy-handler proc is
-		// a callback writer too (e_walckpt's busy_handler_counter: the
-		// `set ::busy_handler_counter 0` reset can precede nothing but the
-		// binding, and the proc body is defined before it).
-		if len(cmd) >= 3 && cmd[0].Text == "db" && cmd[1].Text == "busy" {
-			if procName := busyHandlerProcName(cmd[2].Text); procName != "" {
-				if body, ok := bodies[procName]; ok {
-					i.seedCallbackTargets(body)
-				}
-			}
-		}
+		i.seedBusyHandlerCallbackTarget(cmd, bodies)
+	}
+}
+
+// seedBusyHandlerCallbackTarget seeds the body of a `db busy [list ...]`
+// busy-handler proc (e_walckpt's busy_handler_counter).
+func (i *Interp) seedBusyHandlerCallbackTarget(cmd []rawWord, bodies map[string]string) {
+	if len(cmd) < 3 || cmd[0].Text != "db" || cmd[1].Text != "busy" {
+		return
+	}
+	procName := busyHandlerProcName(cmd[2].Text)
+	if procName == "" {
+		return
+	}
+	if body, ok := bodies[procName]; ok {
+		i.seedCallbackTargets(body)
 	}
 }
 
