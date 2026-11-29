@@ -567,25 +567,7 @@ func (i *Interp) dbEval(rawWords []rawWord, args []string, localVars map[string]
 	if len(args) < 2 {
 		return nil
 	}
-	// The SQL may be a braced word containing $var references.
-	// Substitution applies ONLY to double-quoted words: TCL performs no
-	// substitution inside braces, so bracketed JSON like [1,[2,3],4]
-	// must survive verbatim.
-	sql := args[1]
-	if len(rawWords) >= 3 && !rawWords[2].Braced {
-		// Re-substitute from the raw word to handle $var in quoted SQL,
-		// then bind any remaining $name references. TCL evaluation has
-		// already consumed unescaped $var substitutions, so what is left
-		// comes from escaped \$name (atof1.test: `db eval "...\$x"`), which
-		// testfixture binds from the TCL variable of the same name.
-		sql = i.substitute(rawWords[2].Text, localVars)
-		sql = i.bindSQLParams(sql, localVars)
-	} else if len(rawWords) >= 3 && rawWords[2].Braced {
-		// TCL's "db eval {SQL}" binds $name references inside the braced
-		// SQL from TCL variables (sqlite3_bind_parameter equivalents).
-		// Inline them as SQL literals; brackets stay untouched.
-		sql = i.bindSQLParams(sql, localVars)
-	}
+	sql := i.dbEvalSQLText(rawWords, args, localVars)
 	if strings.TrimSpace(sql) != "" {
 		typ := "exec"
 		up := strings.ToUpper(strings.TrimSpace(sql))
@@ -601,39 +583,57 @@ func (i *Interp) dbEval(rawWords []rawWord, args []string, localVars map[string]
 			if len(rawWords) >= 4 && rawWords[3].Braced && collectsFirstColumn(rawWords[3].Text) {
 				typ = "query_first_column"
 			}
-			// `db eval "EXPLAIN $sql" a { if {$a(opcode)=="OpenRead"} { set
-			// ::T($a(p2)) 1 } }` (index9.test's sqluses): the EXPLAIN row
-			// stream drives a per-row callback over the array elements
-			// a(addr)...a(comment). The body is arbitrary Tcl over the row
-			// array — capture it as an explain_rows step; the harness runs
-			// it through the callback interpreter (the S25 push/pull).
-			if i.conversionMode && len(rawWords) >= 4 && rawWords[3].Braced && len(args) >= 3 && isExplainQuery(sql) {
-				i.stmts = append(i.stmts, Stmt{
-					Type:        "explain_rows",
-					SQL:         sql,
-					Variable:    strings.TrimPrefix(args[2], "::"),
-					ExplainBody: rawWords[3].Text,
-					TestName:    i.curTest,
-				})
+			if i.dbEvalExplainRows(sql, rawWords, args) {
 				return nil
 			}
 		}
-		i.stmts = append(i.stmts, Stmt{
-			Type:     i.stmtType(typ),
-			SQL:      sql,
-			TestName: i.curTest,
-		})
-		if typ != "exec" {
-			// The rows of the query are only known at run time. The
-			// value is marked so that a command post-processing it (a
-			// sort, where7's count_steps_sort) records what it does to
-			// the rendered rows instead of sorting an empty list.
-			i.vars[""] = i.markRuntimeValue(&i.stmts[len(i.stmts)-1])
-		}
-		// Repoint the imposter table's schema root at the index b-tree.
-		i.maybeEmitImposterRewrite(sql)
+		i.dbEvalAppendStmt(sql, typ)
 	}
 	return nil
+}
+
+// dbEvalSQLText resolves the SQL word of a `db eval` command. Substitution
+// applies only to double-quoted words: TCL performs none inside braces, so
+// bracketed JSON must survive verbatim. Braced SQL still binds $name refs.
+func (i *Interp) dbEvalSQLText(rawWords []rawWord, args []string, localVars map[string]string) string {
+	sql := args[1]
+	if len(rawWords) >= 3 && !rawWords[2].Braced {
+		// Re-substitute from the raw word for escaped \$name refs that
+		// TCL evaluation already consumed (atof1.test), then bind the
+		// remaining $name references from the TCL variables.
+		sql = i.substitute(rawWords[2].Text, localVars)
+		return i.bindSQLParams(sql, localVars)
+	}
+	if len(rawWords) >= 3 && rawWords[2].Braced {
+		return i.bindSQLParams(sql, localVars)
+	}
+	return sql
+}
+
+// dbEvalExplainRows captures an EXPLAIN row stream driven by a per-row Tcl
+// callback as an explain_rows step. Reports whether such a step was emitted.
+func (i *Interp) dbEvalExplainRows(sql string, rawWords []rawWord, args []string) bool {
+	if !i.conversionMode || len(rawWords) < 4 || !rawWords[3].Braced || len(args) < 3 || !isExplainQuery(sql) {
+		return false
+	}
+	i.stmts = append(i.stmts, Stmt{
+		Type:        "explain_rows",
+		SQL:         sql,
+		Variable:    strings.TrimPrefix(args[2], "::"),
+		ExplainBody: rawWords[3].Text,
+		TestName:    i.curTest,
+	})
+	return true
+}
+
+// dbEvalAppendStmt captures one db-eval SQL statement and marks query results
+// as runtime values so post-processing commands operate on rendered rows.
+func (i *Interp) dbEvalAppendStmt(sql, typ string) {
+	i.stmts = append(i.stmts, Stmt{Type: i.stmtType(typ), SQL: sql, TestName: i.curTest})
+	if typ != "exec" {
+		i.vars[""] = i.markRuntimeValue(&i.stmts[len(i.stmts)-1])
+	}
+	i.maybeEmitImposterRewrite(sql)
 }
 
 // isExplainQuery reports whether the SQL text is an EXPLAIN statement (the
