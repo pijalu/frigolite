@@ -4,7 +4,6 @@ gocyclo	16	execdml	(*DMLExecutor).execDeleteInner	./internal/execdml/delete.go
 gocyclo	16	execquery	(*SelectEngine).seekOuterBoundValue	./internal/execquery/select_index_seek.go
 gocyclo	16	fts5	(*structCursor).Column	./internal/fts5/structvtab.go
 gocyclo	16	pager	(*Pager).walBeginWriteLocked	./internal/pager/pagerwal.go
-gocyclo	16	frigolite	collectStmtReadTables	./stmt.go
 gocyclo	16	tcl	commandSwitch	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	16	tcl	tclStringMatch	./tools/tclconvert/tcl/interp_string.go
 gocyclo	16	tcl	(*Interp).cmdSet	./tools/tclconvert/tcl/interp.go

@@ -591,65 +591,11 @@ func stmtSQLLiteral(v interface{}) string {
 // the same-connection DDL lock's read-set (tkt2820). Subqueries recurse —
 // their cursors open during evaluation.
 func collectStmtReadTables(stmts []sql.Stmt) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(name string) {
-		if name == "" {
-			return
-		}
-		lt := strings.ToLower(name)
-		if dot := strings.LastIndexByte(lt, '.'); dot >= 0 {
-			lt = lt[dot+1:]
-		}
-		if !seen[lt] {
-			seen[lt] = true
-			out = append(out, lt)
-		}
-	}
-	var walkSelect func(sel *sql.SelectStmt)
-	walkTableRef := func(ref sql.TableRef) {
-		add(ref.Name)
-		if ref.Subquery != nil {
-			walkSelect(ref.Subquery)
-		}
-	}
-	walkSelect = func(sel *sql.SelectStmt) {
-		if sel == nil {
-			return
-		}
-		walkTableRef(sel.From)
-		for _, j := range sel.Joins {
-			walkTableRef(j.Table)
-		}
-		// A WHERE/ON/subquery expression's nested selects open cursors too.
-		var walkExpr func(x sql.Expr)
-		walkExpr = func(x sql.Expr) {
-			switch v := x.(type) {
-			case *sql.Subquery:
-				walkSelect(v.Select)
-			case *sql.ExistsExpr:
-				walkSelect(v.Select)
-			case *sql.InList:
-				walkExpr(v.Operand)
-				for _, item := range v.List {
-					walkExpr(item)
-				}
-			case *sql.BinaryOp:
-				walkExpr(v.Left)
-				walkExpr(v.Right)
-			case *sql.UnaryOp:
-				walkExpr(v.Operand)
-			}
-		}
-		if sel.Where != nil {
-			walkExpr(sel.Where)
-		}
-	}
+	collector := &stmtReadTableCollector{seen: map[string]bool{}}
 	for _, st := range stmts {
-		switch v := st.(type) {
-		case *sql.SelectStmt:
-			walkSelect(v)
+		if sel, ok := st.(*sql.SelectStmt); ok {
+			collector.walkSelect(sel)
 		}
 	}
-	return out
+	return collector.out
 }
