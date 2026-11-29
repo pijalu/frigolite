@@ -341,6 +341,83 @@ func (u *subqueryColumnUse) markReferencedExpr(expr sql.Expr) {
 	u.markExprWalk(expr, u.markColumnRef)
 }
 
+// joinSourceIsThis reports whether a FROM/JOIN table ref denotes sub: the
+// derived table itself, or (for view bodies, which have no Subquery node) a
+// name/alias matching one of sourceNames.
+func joinSourceIsThis(ref sql.TableRef, sub *sql.SelectStmt, sourceNames []string) bool {
+	if ref.Subquery != nil && ref.Subquery == sub {
+		return true
+	}
+	for _, n := range sourceNames {
+		if n == "" {
+			continue
+		}
+		if ref.Name != "" && strings.EqualFold(ref.Name, n) {
+			return true
+		}
+		if ref.As != "" && strings.EqualFold(ref.As, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// joinSourceNameSet lowercases sub's join column names into a lookup set.
+func (e *SelectEngine) joinSourceNameSet(sub *sql.SelectStmt) map[string]bool {
+	names := e.subqueryJoinColNames(sub)
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[strings.ToLower(name)] = true
+	}
+	return set
+}
+
+// joinSourceColNames resolves a table ref's columns: a derived table uses its
+// own join column names, an ordinary table resolves against the outer scope.
+func (e *SelectEngine) joinSourceColNames(outer *sql.SelectStmt, ref sql.TableRef) []string {
+	if ref.Subquery != nil {
+		return e.subqueryJoinColNames(ref.Subquery)
+	}
+	names, _ := e.resolveTableColumnNames(outer, ref.Name)
+	return names
+}
+
+// lowerNameSet lowercases a column-name list into a lookup set.
+func lowerNameSet(names []string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[strings.ToLower(name)] = true
+	}
+	return set
+}
+
+// nameSetKeys returns the (already lowercased) keys of a name set.
+func nameSetKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for name := range set {
+		keys = append(keys, name)
+	}
+	return keys
+}
+
+// markJoinConstrainedNames marks the names a USING/NATURAL join constrains:
+// a candidate is marked when accept contains its lowercase spelling.
+func (u *subqueryColumnUse) markJoinConstrainedNames(candidates, using []string, accept map[string]bool, natural bool) {
+	if natural {
+		for _, name := range candidates {
+			if accept[strings.ToLower(name)] {
+				u.markName(name)
+			}
+		}
+		return
+	}
+	for _, name := range using {
+		if accept[strings.ToLower(name)] {
+			u.markName(name)
+		}
+	}
+}
+
 // markJoinSourceColumns marks the columns a USING/NATURAL join constrains
 // against sub's output: the join condition the executor later generates reads
 // those columns, so they must survive the omit-unused-column rewriting. A
@@ -353,71 +430,17 @@ func (u *subqueryColumnUse) markJoinSourceColumns(e *SelectEngine, outer, sub *s
 	if outer == nil || sub == nil {
 		return
 	}
-	isThisSource := func(ref sql.TableRef) bool {
-		if ref.Subquery != nil && ref.Subquery == sub {
-			return true
-		}
-		for _, n := range sourceNames {
-			if n == "" {
-				continue
-			}
-			if ref.Name != "" && strings.EqualFold(ref.Name, n) {
-				return true
-			}
-			if ref.As != "" && strings.EqualFold(ref.As, n) {
-				return true
-			}
-		}
-		return false
-	}
-	fromIsSubquery := isThisSource(outer.From)
-	subNames := e.subqueryJoinColNames(sub)
-	subNameSet := make(map[string]bool, len(subNames))
-	for _, name := range subNames {
-		subNameSet[strings.ToLower(name)] = true
-	}
-	refNames := func(ref sql.TableRef) []string {
-		if ref.Subquery != nil {
-			return e.subqueryJoinColNames(ref.Subquery)
-		}
-		names, _ := e.resolveTableColumnNames(outer, ref.Name)
-		return names
-	}
-	leftNames := make(map[string]bool)
-	for _, name := range refNames(outer.From) {
-		leftNames[strings.ToLower(name)] = true
-	}
+	fromIsSubquery := joinSourceIsThis(outer.From, sub, sourceNames)
+	subNameSet := e.joinSourceNameSet(sub)
+	leftNames := lowerNameSet(e.joinSourceColNames(outer, outer.From))
 	for _, join := range outer.Joins {
-		rightNames := refNames(join.Table)
-		if isThisSource(join.Table) {
-			if isNaturalJoinType(join.JoinType) {
-				for name := range subNameSet {
-					if leftNames[name] {
-						u.markName(name)
-					}
-				}
-			} else {
-				for _, name := range join.Using {
-					if subNameSet[strings.ToLower(name)] {
-						u.markName(name)
-					}
-				}
-			}
+		rightNames := e.joinSourceColNames(outer, join.Table)
+		natural := isNaturalJoinType(join.JoinType)
+		if joinSourceIsThis(join.Table, sub, sourceNames) {
+			u.markJoinConstrainedNames(nameSetKeys(subNameSet), join.Using, leftNames, natural)
 		}
 		if fromIsSubquery {
-			if isNaturalJoinType(join.JoinType) {
-				for _, name := range rightNames {
-					if subNameSet[strings.ToLower(name)] {
-						u.markName(name)
-					}
-				}
-			} else {
-				for _, name := range join.Using {
-					if subNameSet[strings.ToLower(name)] {
-						u.markName(name)
-					}
-				}
-			}
+			u.markJoinConstrainedNames(rightNames, join.Using, subNameSet, natural)
 		}
 		for _, name := range rightNames {
 			leftNames[strings.ToLower(name)] = true

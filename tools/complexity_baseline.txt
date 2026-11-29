@@ -25,7 +25,6 @@ gocognit	34	execquery	(*SelectEngine).joinGroupColumnNames	./internal/execquery/
 gocognit	64	execquery	(*joinOnValidator).validateJoins	./internal/execquery/select_join_validate.go
 gocognit	36	execquery	(*SelectEngine).applyJoin	./internal/execquery/select_join.go
 gocognit	36	execquery	(*SelectEngine).materializeVirtualTableJoin	./internal/execquery/select_join.go
-gocognit	69	execquery	(*subqueryColumnUse).markJoinSourceColumns	./internal/execquery/select_subq_unused.go
 gocognit	47	execquery	vtabOrderByTerms	./internal/execquery/vtab_bestindex.go
 gocognit	42	execquery	(*SelectEngine).whererefBuild	./internal/execquery/whereref_cache.go
 gocognit	51	fts	fts3ExprBalance	./internal/fts/exprtest.go
@@ -114,7 +113,6 @@ gocyclo	19	execquery	(*SelectEngine).runJoinNestedLoop	./internal/execquery/sele
 gocyclo	25	execquery	(*SelectEngine).rowsInRowidOrder	./internal/execquery/select_order_emit.go
 gocyclo	18	execquery	(*SelectEngine).scanLoopForRowCount	./internal/execquery/select_order_search.go
 gocyclo	16	execquery	parseRecordSerialTypesOffsetsInto	./internal/execquery/select_scan_helpers.go
-gocyclo	28	execquery	(*subqueryColumnUse).markJoinSourceColumns	./internal/execquery/select_subq_unused.go
 gocyclo	18	execquery	classifyVtabRowValue	./internal/execquery/vtab_bestindex.go
 gocyclo	30	execquery	vtabOrderByTerms	./internal/execquery/vtab_bestindex.go
 gocyclo	23	execquery	(*SelectEngine).whererefBuild	./internal/execquery/whereref_cache.go
