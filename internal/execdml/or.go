@@ -37,11 +37,7 @@ func (e *DMLExecutor) planOrIndexScan(where sql.Expr, tableName string, colDefs 
 	if where == nil {
 		return nil, false
 	}
-	// Split the top-level AND into conjuncts.
 	andTerms := splitAndTerms(where)
-
-	// Collect constant equality constraints from non-OR conjuncts (they can
-	// extend each OR branch's index prefix, e.g. a=(subquery) AND (b=1 OR c=1)).
 	outerCols := make(map[string]bool, len(colDefs))
 	for _, cd := range colDefs {
 		outerCols[cd.Name] = true
@@ -50,62 +46,63 @@ func (e *DMLExecutor) planOrIndexScan(where sql.Expr, tableName string, colDefs 
 	if orCount != 1 || orTerm == nil {
 		return nil, false
 	}
-
-	// Flatten the OR into DNF terms (distributing AND over nested ORs).
 	terms := flattenOrTerms(orTerm)
 	if len(terms) == 0 || len(terms) > maxOrTerms {
 		return nil, false
 	}
-
-	// Load the table's indexes once.
 	indexes, err := ctx.Schema.FindIndexesForTable(tableName)
 	if err != nil || len(indexes) == 0 {
 		return nil, false
 	}
 	rowidTable := orTableHasRowid(ctx, tableName)
-
-	// whereexpr.c CASE 2 (whereCombineDisjuncts): a two-way OR whose
-	// disjuncts hold a subterm pair with the same operands and compatible
-	// operators ("a>2 OR (a=2 AND b>2)") adds a virtual combined conjunct
-	// ("a>=2"). When an index serves it, SQLite plans ONE index range loop
-	// with the full OR evaluated as residual — "SEARCH t USING INDEX i
-	// (a>?)" — so the OR plan collapses to that single branch and the rows
-	// come out in the index's key order (where the multi-branch union order
-	// would differ).
+	// whereexpr.c CASE 2 (whereCombineDisjuncts) can collapse a two-way OR
+	// into one index range loop; the full OR remains the residual filter.
 	if branch, consumed, ok := e.combineOrDisjunctsPlan(orTerm, indexes, constConstraints, colDefs, outerCols, rowidTable); ok {
-		// C's collapsed plan compiles only the combined conjunct into the
-		// seek; the full OR term stays the loop's residual filter.
 		branch.Residual = orBranchResidual(andTerms, nonORIdxs, constSources, consumed, []sql.Expr{orTerm})
 		return []orBranchPlan{branch}, true
 	}
+	return e.buildOrBranches(terms, andTerms, nonORIdxs, constSources, constConstraints, outerCols, indexes, colDefs, rowidTable)
+}
 
+// buildOrBranches plans one branch per flattened OR term. A branch served by
+// the rowid has no index (SQLite renders it as an INTEGER PRIMARY KEY search).
+func (e *DMLExecutor) buildOrBranches(terms []sql.Expr, andTerms []sql.Expr, nonORIdxs, constSources []int, constConstraints []orConstraint, outerCols map[string]bool, indexes []*schema.Entry, colDefs []sql.ColumnDef, rowidTable bool) ([]orBranchPlan, bool) {
 	var branches []orBranchPlan
 	for _, term := range terms {
 		cand := e.bestIndexForOrBranch(term, outerCols, indexes, constConstraints, colDefs, rowidTable)
-		// A branch served by the rowid (an equality or a range on the
-		// INTEGER PRIMARY KEY, or on a rowid table's rowid pseudo-column)
-		// has no index: SQLite renders it "SEARCH t2 USING INTEGER PRIMARY
-		// KEY (rowid=?)" or "(rowid>? AND rowid<?)".
-		if cand == nil || cand.k == 0 || (cand.index == nil && cand.rangeBnd == nil && cand.rowidEq == nil && cand.rowidRng == nil) {
+		if !orCandidateUsable(cand) {
 			return nil, false
 		}
-		branch := orBranchPlan{
-			IndexCols:  cand.cols,
-			Prefix:     cand.prefix,
-			Range:      cand.rangeBnd,
-			RowidEq:    cand.rowidEq,
-			RowidRange: cand.rowidRng != nil,
-		}
-		if branch.Range == nil && cand.rowidRng != nil {
-			branch.Range = cand.rowidRng
-		}
-		if cand.index != nil {
-			branch.IndexName = cand.index.Name
-		}
+		branch := orBranchPlanFromCandidate(cand)
 		branch.Residual = orBranchResidual(andTerms, nonORIdxs, constSources, cand.consumedConst, cand.residual)
 		branches = append(branches, branch)
 	}
 	return branches, true
+}
+
+// orCandidateUsable reports whether a candidate compiled at least one index
+// or rowid constraint, which is what makes an OR branch searchable.
+func orCandidateUsable(cand *orBranchCandidate) bool {
+	return cand != nil && cand.k != 0 && (cand.index != nil || cand.rangeBnd != nil || cand.rowidEq != nil || cand.rowidRng != nil)
+}
+
+// orBranchPlanFromCandidate converts a resolved OR candidate into the plan
+// rendered by the executor, including the rowid-range fallback.
+func orBranchPlanFromCandidate(cand *orBranchCandidate) orBranchPlan {
+	branch := orBranchPlan{
+		IndexCols:  cand.cols,
+		Prefix:     cand.prefix,
+		Range:      cand.rangeBnd,
+		RowidEq:    cand.rowidEq,
+		RowidRange: cand.rowidRng != nil,
+	}
+	if branch.Range == nil && cand.rowidRng != nil {
+		branch.Range = cand.rowidRng
+	}
+	if cand.index != nil {
+		branch.IndexName = cand.index.Name
+	}
+	return branch
 }
 
 // orTableHasRowid reports whether the table is an ordinary rowid table (a
