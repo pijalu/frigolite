@@ -526,32 +526,38 @@ func renameColumnInIndexSQL(source, oldName, newName, tableName string, forceQuo
 	if err != nil {
 		return "", err
 	}
-	tokenizer := sql.NewTokenizer(source)
-	tokens := make([]sql.Token, 0, 16)
-	for {
-		token := tokenizer.Next()
-		if token.Type == sql.TokenEOF || token.Type == sql.TokenError {
-			break
-		}
-		tokens = append(tokens, token)
-	}
-	depth := 1
-	indexStart := -1
-	for i, token := range tokens {
-		if token.Type == sql.TokenKeyword && strings.EqualFold(token.Value, "ON") && i+1 < len(tokens) && strings.EqualFold(tokens[i+1].Value, tableName) {
-			for j := i + 2; j < len(tokens); j++ {
-				if tokens[j].Type == sql.TokenLParen {
-					indexStart = j + 1
-					break
-				}
-			}
-			break
-		}
-	}
+	tokens := collectRenameTokens(source)
+	indexStart := indexColumnListStart(tokens, tableName)
 	if indexStart < 0 {
 		return source, nil
 	}
-	for _, token := range tokens[indexStart:] {
+	ranges = appendIndexColumnRanges(ranges, tokens[indexStart:], oldName)
+	return rename.ApplyContextRenames(source, ranges, ctx), nil
+}
+
+// indexColumnListStart finds the first cell of the index's column list: the
+// opening parenthesis after the ON <table> clause. It returns -1 when the
+// clause is absent or has no parenthesized list.
+func indexColumnListStart(tokens []sql.Token, tableName string) int {
+	for i, token := range tokens {
+		if token.Type != sql.TokenKeyword || !strings.EqualFold(token.Value, "ON") || i+1 >= len(tokens) || !strings.EqualFold(tokens[i+1].Value, tableName) {
+			continue
+		}
+		for j := i + 2; j < len(tokens); j++ {
+			if tokens[j].Type == sql.TokenLParen {
+				return j + 1
+			}
+		}
+		break
+	}
+	return -1
+}
+
+// appendIndexColumnRanges adds old-name column references at the index
+// column list's top nesting level to the rename ranges.
+func appendIndexColumnRanges(ranges []RenameRange, tokens []sql.Token, oldName string) []RenameRange {
+	depth := 1
+	for _, token := range tokens {
 		if depth <= 0 {
 			break
 		}
@@ -567,7 +573,7 @@ func renameColumnInIndexSQL(source, oldName, newName, tableName string, forceQuo
 			ranges = append(ranges, RenameRange{Start: token.Pos, End: token.End})
 		}
 	}
-	return rename.ApplyContextRenames(source, ranges, ctx), nil
+	return ranges
 }
 
 // FnSQLiteRenameColumn rewrites an ALTER TABLE column rename expression using
