@@ -216,8 +216,18 @@ type slotCollector struct {
 	ok      bool
 }
 
+// Long compound chains (a 50k-row VALUES list) push one step per branch;
+// copying the whole stack for each literal then grows quadratically. Past
+// this depth the collector gives up and the entry stays COW-only, which is
+// semantically identical for bound values.
+const maxSlotPathDepth = 128
+
 // slot records the current path as one literal slot of the given class.
 func (sc *slotCollector) slot(class slotClass) {
+	if len(sc.steps) > maxSlotPathDepth {
+		sc.ok = false
+		return
+	}
 	p := slotPath{root: sc.curRoot, steps: make([]slotStep, len(sc.steps))}
 	copy(p.steps, sc.steps)
 	sc.paths = append(sc.paths, p)
