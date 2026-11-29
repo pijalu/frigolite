@@ -272,12 +272,7 @@ func (t *Table) loadFromShadow() error {
 	if err != nil {
 		// A missing/unreadable structure record: fall back to the legacy
 		// single-blob payload (pre-segment databases), else start empty.
-		t.structRec = newStructRec(t.cfg.ContentlessDelete)
-		t.nextSegid = 1
-		if blob, ok := t.readShadowIndexBlob(); ok {
-			t.restoreShadowDocs(blob)
-		}
-		t.restoreMaxRowid()
+		t.restoreLegacyShadowIndex()
 		return nil
 	}
 	t.structRec = sr
@@ -286,57 +281,87 @@ func (t *Table) loadFromShadow() error {
 		if seg.Segid > maxSegid {
 			maxSegid = seg.Segid
 		}
-		seg.Tombs = map[int64]bool{}
-		docs, err := t.readSegmentBlob(seg.Segid)
-		if err != nil {
+		if !t.restoreSegment(seg) {
 			return nil
-		}
-		for ipg := int64(0); ipg < seg.NPgTombstone; ipg++ {
-			pg, err := t.readTombstonePage(seg, ipg)
-			if err != nil {
-				return nil
-			}
-			if pg == nil {
-				continue
-			}
-			nSlot := tombstoneNSlot(pg)
-			for i := 0; i < nSlot; i++ {
-				off := 8 + i*tombstoneKeySize(pg)
-				var val uint64
-				if tombstoneKeySize(pg) == 4 {
-					val = uint64(beUint32(pg[off : off+4]))
-				} else {
-					val = beUint64(pg[off : off+8])
-				}
-				if val != 0 {
-					seg.Tombs[int64(val)] = true
-				}
-			}
-		}
-		for _, bd := range docs {
-			if seg.Tombs[bd.Rowid] {
-				continue
-			}
-			t.restoreOneDoc(bd)
 		}
 	}
 	t.nextSegid = maxSegid + 1
 	t.restoreMaxRowid()
-	// Restore the docsize origins of contentless_delete tables
-	// (fts5StorageDelete reads them from %_docsize).
-	if t.cfg.ContentlessDelete && t.cfg.ColumnSize {
-		qd := qual(t.dbName, t.cfg.Name+"_docsize")
-		if rows, err := t.db.ExecSQL(fmt.Sprintf("SELECT id, origin FROM %s", qd)); err == nil {
-			for _, row := range rows {
-				if id, ok := asInt64(row[0]); ok {
-					if origin, ok := asInt64(row[1]); ok {
-						t.docOrigins[id] = uint64(origin)
-					}
+	t.restoreDocOrigins()
+	return nil
+}
+
+// restoreLegacyShadowIndex falls back to the pre-segment index blob.
+func (t *Table) restoreLegacyShadowIndex() {
+	t.structRec = newStructRec(t.cfg.ContentlessDelete)
+	t.nextSegid = 1
+	if blob, ok := t.readShadowIndexBlob(); ok {
+		t.restoreShadowDocs(blob)
+	}
+	t.restoreMaxRowid()
+}
+
+// restoreSegment reads one segment's docs and tombstone pages.
+func (t *Table) restoreSegment(seg *Segment) bool {
+	seg.Tombs = map[int64]bool{}
+	docs, err := t.readSegmentBlob(seg.Segid)
+	if err != nil {
+		return false
+	}
+	if !t.restoreSegmentTombstones(seg) {
+		return false
+	}
+	for _, bd := range docs {
+		if seg.Tombs[bd.Rowid] {
+			continue
+		}
+		t.restoreOneDoc(bd)
+	}
+	return true
+}
+
+// restoreSegmentTombstones loads one segment's tombstone key slots.
+func (t *Table) restoreSegmentTombstones(seg *Segment) bool {
+	for ipg := int64(0); ipg < seg.NPgTombstone; ipg++ {
+		pg, err := t.readTombstonePage(seg, ipg)
+		if err != nil {
+			return false
+		}
+		if pg == nil {
+			continue
+		}
+		nSlot := tombstoneNSlot(pg)
+		for i := 0; i < nSlot; i++ {
+			off := 8 + i*tombstoneKeySize(pg)
+			var val uint64
+			if tombstoneKeySize(pg) == 4 {
+				val = uint64(beUint32(pg[off : off+4]))
+			} else {
+				val = beUint64(pg[off : off+8])
+			}
+			if val != 0 {
+				seg.Tombs[int64(val)] = true
+			}
+		}
+	}
+	return true
+}
+
+// restoreDocOrigins loads the contentless_delete docsize origin map.
+func (t *Table) restoreDocOrigins() {
+	if !t.cfg.ContentlessDelete || !t.cfg.ColumnSize {
+		return
+	}
+	qd := qual(t.dbName, t.cfg.Name+"_docsize")
+	if rows, err := t.db.ExecSQL(fmt.Sprintf("SELECT id, origin FROM %s", qd)); err == nil {
+		for _, row := range rows {
+			if id, ok := asInt64(row[0]); ok {
+				if origin, ok := asInt64(row[1]); ok {
+					t.docOrigins[id] = uint64(origin)
 				}
 			}
 		}
 	}
-	return nil
 }
 
 // restoreMaxRowid seeds the auto-rowid watermark from the shadow tables
