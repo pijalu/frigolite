@@ -3324,3 +3324,8 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   runs at the same HEAD (`vacuum6` with `btree: parent split lost child
   10336`). Always reproduce on HEAD and repeat before calling either a
   regression.
+- `gatherIndexBalancePages` has two ordered sentinels: `trailing == -1`
+  selects the parent's rightmost child, and `anchorIdx == -1` is the bail-out
+  when the split anchor is outside the gathered window. Extracting its window
+  helpers must preserve both sentinel decisions and read the last page before
+  replacing `anchorIdx` with `len(pages)`.

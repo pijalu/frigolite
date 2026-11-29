@@ -44,44 +44,20 @@ func (t *BTree) gatherIndexBalancePages(parentPg *pager.Page, parent *storage.BT
 	if !canLeft && !canRight {
 		return nil, false, nil
 	}
-	g := &indexBalanceGather{trailing: -1, anchorIdx: -1}
-	switch {
-	case bulk && canRight:
-		g.boundaries = []int{k}
-	case bulk:
-		g.boundaries = []int{k - 1}
-	case canLeft && canRight:
-		g.boundaries = []int{k - 1, k}
-	case canLeft:
-		g.boundaries = []int{k - 1}
-	default:
-		g.boundaries = []int{k}
+	boundaries := indexBalanceWindowBoundaries(k, canLeft, canRight, bulk)
+	g := &indexBalanceGather{
+		boundaries: boundaries,
+		trailing:   indexBalanceWindowTrailing(boundaries, int(parent.CellCount)),
+		anchorIdx:  -1,
 	}
-	g.trailing = g.boundaries[len(g.boundaries)-1] + 1
-	if g.trailing >= int(parent.CellCount) {
-		g.trailing = -1
+	pages, anchorIdx, err := t.readIndexBalanceWindowPages(parentPg, ptrBase, boundaries, anchorPgno)
+	if err != nil {
+		return nil, false, err
 	}
-	for i, b := range g.boundaries {
-		pgno, err := parentLeftChild(parentPg, ptrBase, b)
-		if err != nil {
-			return nil, false, err
-		}
-		pg, err := t.pager.ReadPage(pgno)
-		if err != nil {
-			return nil, false, err
-		}
-		if pg.PageNum == anchorPgno {
-			g.anchorIdx = i
-		}
-		g.pages = append(g.pages, pg)
-	}
-	lastPgno := parentRightmost(parentPg, parentCo)
-	if g.trailing >= 0 {
-		var err error
-		lastPgno, err = parentLeftChild(parentPg, ptrBase, g.trailing)
-		if err != nil {
-			return nil, false, err
-		}
+	g.pages, g.anchorIdx = pages, anchorIdx
+	lastPgno, err := indexBalanceLastPageNo(parentPg, parentCo, ptrBase, g.trailing)
+	if err != nil {
+		return nil, false, err
 	}
 	lastPg, err := t.pager.ReadPage(lastPgno)
 	if err != nil {
@@ -95,6 +71,65 @@ func (t *BTree) gatherIndexBalancePages(parentPg *pager.Page, parent *storage.BT
 		return nil, false, nil
 	}
 	return g, true, nil
+}
+
+// indexBalanceWindowBoundaries picks the gathered left-child cell indices.
+// Non-bulk callers take the anchor with both neighbours when possible; a bulk
+// split under the root takes one neighbour (right preferred).
+func indexBalanceWindowBoundaries(k int, canLeft, canRight, bulk bool) []int {
+	switch {
+	case bulk && canRight:
+		return []int{k}
+	case bulk:
+		return []int{k - 1}
+	case canLeft && canRight:
+		return []int{k - 1, k}
+	case canLeft:
+		return []int{k - 1}
+	default:
+		return []int{k}
+	}
+}
+
+// indexBalanceWindowTrailing returns the parent cell index after the last
+// gathered left child, or -1 when the window ends at the rightmost pointer.
+func indexBalanceWindowTrailing(boundaries []int, cellCount int) int {
+	trailing := boundaries[len(boundaries)-1] + 1
+	if trailing >= cellCount {
+		return -1
+	}
+	return trailing
+}
+
+// readIndexBalanceWindowPages reads one page per gathered boundary and tracks
+// the boundary page matching the split anchor.
+func (t *BTree) readIndexBalanceWindowPages(parentPg *pager.Page, ptrBase int, boundaries []int, anchorPgno uint32) ([]*pager.Page, int, error) {
+	pages := make([]*pager.Page, 0, len(boundaries))
+	anchorIdx := -1
+	for i, b := range boundaries {
+		pgno, err := parentLeftChild(parentPg, ptrBase, b)
+		if err != nil {
+			return nil, -1, err
+		}
+		pg, err := t.pager.ReadPage(pgno)
+		if err != nil {
+			return nil, -1, err
+		}
+		if pg.PageNum == anchorPgno {
+			anchorIdx = i
+		}
+		pages = append(pages, pg)
+	}
+	return pages, anchorIdx, nil
+}
+
+// indexBalanceLastPageNo returns the trailing boundary's left child, or the
+// parent's rightmost child when the window has no trailing boundary.
+func indexBalanceLastPageNo(parentPg *pager.Page, parentCo, ptrBase, trailing int) (uint32, error) {
+	if trailing >= 0 {
+		return parentLeftChild(parentPg, ptrBase, trailing)
+	}
+	return parentRightmost(parentPg, parentCo), nil
 }
 
 // parentLeftChild reads the 4-byte child pointer at the head of the parent's
