@@ -97,6 +97,25 @@ against a row whose stored-column values are the same phase-1 decode.
    families and every GROUP BY-bearing family exercise the change).
 4. go build/vet/staticcheck ./internal/execquery/, package tests, SOLID.
 
+## Slice 1 verification record (2026-11-30)
+
+- Oracle parity: 15 order-free (feed-path) shapes byte-identical to
+  /usr/bin/sqlite3 3.54 on the 40-row fixture, including arithmetic/
+  concat/abs/nullif keys, two-term mixed keys, MIN/MAX + TOTAL/AVG/COUNT
+  breadth, WHERE-filtered, and a text-column key. First attempt caught a
+  real bug before any commit: `compileExprKeyTerm` never assigned
+  `p.keyExprs[i]`, so the term fell back to slot 0 (the rowid alias) and
+  every row filed a new group — 50k groups instead of 7 at scale; the
+  scale probe (`b%7` over 50k rows) is now a required check.
+- Native pin `TestNativeGroupByExpressionKeyStream`: the 15 oracle-exact
+  fixtures + empty-table and single-group edges, green.
+- Phase-isolated ONLYPHASE=group-by A/B (base d895a072c worktree, 2
+  alternating rounds): 79/79 → 169/170 ops/s = **2.14×** (oracle 240).
+- Full coverage gate: NEW=0 leaves at 67.9% (the one first-run NEW,
+  vacuum6/vacuum6-4.0, is the documented load flake: no GROUP BY in the
+  case, passes 3/3 isolated at HEAD, absent from the re-run).
+- execquery package tests, go vet, staticcheck, SOLID green.
+
 ## Slice 2 (queued, own plan)
 
 Typed (record-bytes) stepping for the grouped feed: `stepDirect`-style

@@ -235,9 +235,9 @@ func aggFeedArgSlot(colDefs []sql.ColumnDef, name string) (int, bool) {
 // unwrapCollatedValue), so the aggregate receives the same raw scalar it
 // would receive through the row-map path. countStar steps with no argument.
 // A grouped feed (GROUP BY partition) owns the whole step.
-func (f *simpleAggFeed) step(values []interface{}, rowID int64) error {
+func (f *simpleAggFeed) step(values []interface{}, rowID int64, row Row) error {
 	if f.group != nil {
-		return f.group.step(values, rowID)
+		return f.group.step(values, rowID, row)
 	}
 	for ci := range f.calls {
 		c := &f.calls[ci]

@@ -61,7 +61,7 @@ func (e *SelectEngine) selectRowidSeekRows(s *sql.SelectStmt, tableEntry *schema
 	// Feed mode: step the single candidate row; the result comes from the
 	// statement's feed (finishSimpleAggFeed in execRealTableSelect).
 	if feed != nil {
-		if err := feed.step(srow.Values, srow.RowID); err != nil {
+		if err := feed.step(srow.Values, srow.RowID, srow); err != nil {
 			return nil, nil, false // the scan fallback re-evaluates and surfaces it
 		}
 		return nil, nil, true

@@ -815,7 +815,7 @@ func (it *rangeSeekRow) processRow(payload []byte, rowID int64) bool {
 			// The feed reads only phase-1-decoded columns (every statement
 			// reference is in the decode set); no refill, no output rows or
 			// row maps.
-			if err := it.feed.step(it.srow.Values, rowID); err != nil {
+			if err := it.feed.step(it.srow.Values, rowID, it.srow); err != nil {
 				return false // the scan fallback re-evaluates and surfaces it
 			}
 		case !it.refill(it.srow, payload) || !it.emit(it.srow):

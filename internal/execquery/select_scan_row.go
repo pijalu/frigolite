@@ -53,7 +53,7 @@ func (st *scanState) scanRowDecoded(payload []byte, rowID int64) error {
 		if st.feed != nil {
 			// Simple-aggregate feed: step from the decoded values; no output
 			// rows or row maps (execSelectPostScan builds the result).
-			if err := st.feed.step(st.reuseSRow.Values, rowID); err != nil {
+			if err := st.feed.step(st.reuseSRow.Values, rowID, st.reuseSRow); err != nil {
 				return err
 			}
 		} else if err := st.appendRowOutput(); err != nil {

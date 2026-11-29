@@ -117,6 +117,21 @@ type groupFeedPartition struct {
 	// commonly classify as int64 (or a spelling-equal float64).
 	typed bool
 
+	// Expression key terms (slice 1 of PLAN_2026-11-30_STREAM_GROUPBY.md):
+	// keyExprs[i] != nil marks term i an expression — evaluated per row via
+	// the same EvalExpr the generic pass runs, against the scan's StructRow
+	// (passed through step). exprSlots lists the terms' referenced stored
+	// columns (the phase-1 decode set via unionDecodeSlots). keyCollsScratch
+	// carries the per-row collation tags (slot terms: the compile-time
+	// column collation; expression terms: the evaluated value's wrapper tag,
+	// exactly what computeGroupByKeyValues derives). keyRow is the current
+	// row for the expression evaluation.
+	keyExprs        []sql.Expr
+	exprSlots       []int
+	anyExprKey      bool
+	keyCollsScratch []string
+	keyRow          Row
+
 	typedIdx map[int64]int32
 	strIdx   map[string]int32
 	groups   []*groupAccum
@@ -185,20 +200,123 @@ func (e *SelectEngine) groupFeedStatementEligible(s *sql.SelectStmt, tableEntry 
 func (p *groupFeedPartition) compileKeyTerms(groupBy []sql.Expr, colDefs []sql.ColumnDef) bool {
 	p.keySlots = make([]int, len(groupBy))
 	p.keyColls = make([]string, len(groupBy))
+	p.keyExprs = make([]sql.Expr, len(groupBy))
+	p.keyCollsScratch = make([]string, len(groupBy))
 	for i, expr := range groupBy {
-		ref, fast := groupByFastRef(expr)
-		if !fast {
+		if ref, fast := groupByFastRef(expr); fast {
+			slot, ok := aggFeedArgSlot(colDefs, ref.Name)
+			if !ok {
+				return false
+			}
+			p.keySlots[i] = slot
+			p.keyColls[i] = columnDeclaredCollation(&colDefs[slot])
+			continue
+		}
+		if !p.compileExprKeyTerm(i, expr, colDefs) {
 			return false
 		}
+	}
+	p.typed = !p.anyExprKey && len(groupBy) == 1 && p.keyColls[0] == "" && p.keySlots[0] != feedRowidSlot
+	return true
+}
+
+// compileExprKeyTerm compiles one GROUP BY expression term to a per-row
+// evaluation against the scan's StructRow. The guards keep on the generic
+// path every shape whose scan-time value could differ from the group-phase
+// evaluation the generic pass runs:
+//   - node whitelist: bare unqualified column references, literals, the
+//     affinity-independent arithmetic/concat/bit binary operators, unary
+//     operators, and non-aggregate function calls with compilable arguments
+//     (comparisons and logical operators depend on the affinity wrappers the
+//     feed's raw decode drops; subquery/parameter/CASE/CAST/IN/LIKE/COLLATE
+//     nodes and qualified/star references are not whitelisted),
+//   - every referenced column is a plain stored column (aggFeedArgSlot
+//     rejects generated/dropped ones) with NO declared collation (a wrapped
+//     column's collation tag propagates through the generic evaluation; the
+//     feed's raw decode would lose it) and no ADD COLUMN default (kept
+//     conservative — phase-1 decode applies defaults, but the guard costs
+//     nothing).
+func (p *groupFeedPartition) compileExprKeyTerm(i int, expr sql.Expr, colDefs []sql.ColumnDef) bool {
+	if !p.groupKeyExprCompilable(expr) {
+		return false
+	}
+	seen := make(map[int]bool)
+	var refs []sql.Expr
+	collectBareColumnRefs(expr, &refs)
+	for _, refE := range refs {
+		ref := refE.(*sql.ColumnRef)
 		slot, ok := aggFeedArgSlot(colDefs, ref.Name)
 		if !ok {
 			return false
 		}
-		p.keySlots[i] = slot
-		p.keyColls[i] = columnDeclaredCollation(&colDefs[slot])
+		if columnDeclaredCollation(&colDefs[slot]) != "" || colDefs[slot].Default != nil {
+			return false
+		}
+		if !seen[slot] {
+			seen[slot] = true
+			p.exprSlots = append(p.exprSlots, slot)
+		}
 	}
-	p.typed = len(groupBy) == 1 && p.keyColls[0] == "" && p.keySlots[0] != feedRowidSlot
+	p.keyExprs[i] = expr
+	p.anyExprKey = true
 	return true
+}
+
+// groupKeyExprCompilable implements compileExprKeyTerm's node whitelist.
+// Aggregate calls consult the registry (a scalar UDF with compilable
+// arguments evaluates identically at scan time — the same row, once per
+// row, either way).
+func (p *groupFeedPartition) groupKeyExprCompilable(expr sql.Expr) bool {
+	switch v := expr.(type) {
+	case *sql.ColumnRef:
+		return v.Table == "" && v.Name != "*"
+	case *sql.NumericLit, *sql.StringLit, *sql.NullLit, *sql.BlobLit:
+		return true
+	case *sql.BinaryOp:
+		switch v.Operator {
+		case "+", "-", "*", "/", "%", "||", "&", "|", "<<", ">>":
+		default:
+			return false
+		}
+		return p.groupKeyExprCompilable(v.Left) && p.groupKeyExprCompilable(v.Right)
+	case *sql.UnaryOp:
+		return p.groupKeyExprCompilable(v.Operand)
+	case *sql.FuncCall:
+		if v.Distinct || v.Filter != nil || len(v.OrderBy) > 0 {
+			return false
+		}
+		if reg, found := p.e.ctx.Functions().Find(v.Name); !found || reg.Type == function.TypeAggregate {
+			return false
+		}
+		for _, a := range v.Args {
+			if !p.groupKeyExprCompilable(a) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// collectBareColumnRefs gathers an expression's bare unqualified column
+// references in evaluation order.
+func collectBareColumnRefs(expr sql.Expr, out *[]sql.Expr) {
+	switch v := expr.(type) {
+	case *sql.ColumnRef:
+		if v.Table == "" && v.Name != "*" {
+			*out = append(*out, v)
+		}
+	case *sql.BinaryOp:
+		collectBareColumnRefs(v.Left, out)
+		collectBareColumnRefs(v.Right, out)
+	case *sql.UnaryOp:
+		collectBareColumnRefs(v.Operand, out)
+	case *sql.FuncCall:
+		for _, a := range v.Args {
+			collectBareColumnRefs(a, out)
+		}
+	}
 }
 
 // columnDeclaredCollation resolves a column's key/minmax collation the way
@@ -312,6 +430,9 @@ func (p *groupFeedPartition) compileRegistryCall(fn *sql.FuncCall, reg *function
 // that set, and the statement's references are exactly these slots (plus the
 // WHERE's, already collected).
 func (p *groupFeedPartition) unionDecodeSlots(idx map[int]bool) {
+	for _, slot := range p.exprSlots {
+		idx[slot] = true
+	}
 	for _, slot := range p.keySlots {
 		if slot != feedRowidSlot {
 			idx[slot] = true
@@ -327,7 +448,8 @@ func (p *groupFeedPartition) unionDecodeSlots(idx map[int]bool) {
 // step accumulates one decoded row. The argument unwrapping mirrors
 // simpleAggFeed.step (util.UnwrapColumnValue then unwrapCollatedValue), so
 // every accumulator receives the raw scalar the generic path's Step sees.
-func (p *groupFeedPartition) step(values []interface{}, rowID int64) error {
+func (p *groupFeedPartition) step(values []interface{}, rowID int64, row Row) error {
+	p.keyRow = row
 	if p.typed {
 		if idx, ok := p.typedBucket(values); ok {
 			return p.stepGroup(idx, values, rowID)
@@ -392,26 +514,45 @@ func (p *groupFeedPartition) serializedKey(values []interface{}, rowID int64) (s
 		p.keyVals = make([]interface{}, n)
 	}
 	parts, vals := p.keyParts[:n], p.keyVals[:n]
-	for i, slot := range p.keySlots {
+	for i := range p.keySlots {
 		var v interface{}
-		if slot == feedRowidSlot {
+		if e := p.keyExprs[i]; e != nil {
+			// Expression term: the same EvalExpr the generic pass runs
+			// (computeGroupByKeyValues' non-fast branch), against the scan's
+			// row. An eval error patches the term exactly like the generic
+			// path's error branch.
+			ve, err := p.e.ctx.EvalExpr(e, p.keyRow)
+			if err != nil {
+				parts[i] = "\x00"
+				vals[i] = nil
+				p.keyCollsScratch[i] = ""
+				continue
+			}
+			v = ve
+			// The collation tag comes from the evaluated value's wrapper,
+			// the way fillGroupKeyTerm derives it.
+			p.keyCollsScratch[i] = groupByExprCollation(v)
+		} else if p.keySlots[i] == feedRowidSlot {
 			v = rowID
+			p.keyCollsScratch[i] = p.keyColls[i]
 		} else {
-			v = values[slot]
+			v = values[p.keySlots[i]]
+			p.keyCollsScratch[i] = p.keyColls[i]
 		}
 		uv := unwrapCollatedValue(util.UnwrapColumnValue(v))
 		if uv == nil {
 			parts[i] = "\x00"
 			vals[i] = nil
+			p.keyCollsScratch[i] = ""
 			continue
 		}
-		parts[i] = collationGroupKey(uv, p.keyColls[i])
+		parts[i] = collationGroupKey(uv, p.keyCollsScratch[i])
 		vals[i] = uv
 	}
 	if n == 1 {
-		return parts[0], vals, p.keyColls
+		return parts[0], vals, p.keyCollsScratch
 	}
-	return strings.Join(parts, "\x00"), vals, p.keyColls
+	return strings.Join(parts, "\x00"), vals, p.keyCollsScratch
 }
 
 // newStringGroup registers a string-keyed group, first re-scanning for a
@@ -437,6 +578,12 @@ func (p *groupFeedPartition) newStringGroup(key string, vals []interface{}, coll
 // hasCollatedTerm reports whether any GROUP BY term carries a collation (the
 // merge precondition resolveGroupKeyMiss checks).
 func (p *groupFeedPartition) hasCollatedTerm() bool {
+	// An expression term's collation tag arrives per row (the evaluated
+	// value's wrapper); a possible tag engages the merge scan — the per-row
+	// colls make the comparison exact, so a tag-less run only pays the scan.
+	if p.anyExprKey {
+		return true
+	}
 	for _, c := range p.keyColls {
 		if c != "" {
 			return true

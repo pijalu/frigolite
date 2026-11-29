@@ -198,7 +198,7 @@ func (e *SelectEngine) indexSeekCoveredOutput(s *sql.SelectStmt, colDefs []sql.C
 		return nil, nil, true
 	}
 	if feed != nil {
-		if err := feed.step(srow.Values, srow.RowID); err != nil {
+		if err := feed.step(srow.Values, srow.RowID, srow); err != nil {
 			return nil, nil, false
 		}
 		return nil, nil, true
