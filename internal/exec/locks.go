@@ -717,71 +717,18 @@ func removeDotfileSentinel(path string) {
 // stmt touches a file locked by another connection, nil otherwise.
 func (e *Engine) CrossConnLockError(stmt sql.Stmt) error {
 	write, schemaName := lockAccessForStmt(stmt)
-	// The WAL-mode file-SHARED hold (pager.c:2158-2162's unlock-skip quirk):
-	// every statement a WAL connection runs leaves the connection holding
-	// SHARED on the main file — the pager_end_transaction unlock is skipped
-	// for WAL connections (the op=0 demote on an ALREADY-NORMAL wal returns
-	// rc=0, wal.c:4474), so the SHARED taken at the connection's first read
-	// transaction is held for its life in WAL mode. POSIX SHARED is
-	// compatible with SHARED, so the hold blocks only another connection's
-	// EXCLUSIVE-file-lock acquisition (e_wal 3.2.5) — it is recorded BEFORE
-	// the participation early-out (a WAL SELECT takes no lock of its own but
-	// establishes the hold) and consulted only by that acquisition.
-	if e.lockStyle == LockStyleDefault {
-		for _, ctx := range e.dbList {
-			if ctx == nil || ctx.Pager == nil || !ctx.Pager.WALMode() || ctx.IsMemory || ctx.Pager.IsMemory() {
-				continue
-			}
-			if k := e.dbLockKey(ctx); k != "" {
-				lockreg.Global.SetWALFileShared(k, e.connID, true)
-			}
-		}
-	}
+	recordWALFileSharedHolds(e)
 	if schemaName == "" && !write {
 		return nil // statement class participates in no file lock
 	}
-	// locking_mode=EXCLUSIVE: the first access to the database establishes a
-	// SHARED lock that is never released between transactions (pager.c keeps
-	// the pager lock while lockingMode is EXCLUSIVE), blocking every other
-	// connection's EXCLUSIVE upgrade. The addressed database's own mode
-	// governs (pragma.c resolves pDb first); an empty schema is MAIN
-	// (aDb[0], the pDb fallback when pId2 is empty).
-	lockSchema := schemaName
-	if lockSchema == "" {
-		lockSchema = "MAIN"
-	}
-	exclusiveMode := strings.EqualFold(e.schemaLockingMode(lockSchema), "exclusive")
-	// Registry-wide early-out: with no lock marks held by ANOTHER connection
-	// (any path, any mark kind — including the case of no marks at all), no
-	// cross-connection check can fail — every query is "held by OTHER". The
-	// statement's key resolution (a schema lookup per statement) and the
-	// whole check loop are skipped; both would answer nil. This connection's
-	// own marks — the write-transaction tracker, a shared read transaction,
-	// PENDING — cannot satisfy a *ByOther check, so they do not disable the
-	// early-out. The exclusive-mode mark set below must still run, so it
-	// disables the early-out, as does the nolock style's early return.
-	if !exclusiveMode && e.lockStyle != LockStyleNone && !lockreg.Global.ForeignMarks(e.connID) {
+	exclusiveMode := crossConnExclusiveMode(e, schemaName)
+	if crossConnForeignMarksEarlyOut(e, exclusiveMode) {
 		return nil
 	}
-	key := e.stmtLockKey(stmt, schemaName, write)
-	if key == "" {
+	key := e.crossConnKeyWithMode(stmt, schemaName, write, exclusiveMode)
+	if key == "" || e.lockStyle == LockStyleNone {
 		return nil
 	}
-	if exclusiveMode {
-		lockreg.Global.SetPersistentShared(key, e.connID, true)
-	}
-	switch e.lockStyle {
-	case LockStyleNone:
-		// unix-none / nolock=1: no cross-connection locking at all.
-		return nil
-	}
-	// Busy-handler gate (pager.c sqlite3PagerSetBusyHandler transition
-	// table): the handler runs for attempts made OUTSIDE an explicit
-	// transaction — the NO_LOCK→SHARED upgrade every autocommit statement
-	// performs first (lock-2.3.1 fires the handler) — and never for a
-	// connection already holding its own SHARED read transaction, whose
-	// failure is the SHARED→RESERVED upgrade (lock-2.3.2 gets SQLITE_BUSY
-	// with no callback).
 	for count := 0; ; count++ {
 		err := e.crossConnLockCheck(stmt, key, schemaName, write)
 		if err == nil {
