@@ -285,6 +285,33 @@ func (t *BTree) commitIndexBalanceParent(plan *indexBalanceParentPlan) error {
 			return fmt.Errorf("btree: index balance: parent boundary not prepared")
 		}
 	}
+	survivors, err := t.indexBalanceParentSurvivors(plan)
+	if err != nil {
+		return err
+	}
+	final, err := indexBalanceParentFinalCells(plan, survivors)
+	if err != nil {
+		return err
+	}
+
+	rightmost := binary.BigEndian.Uint32(plan.parentPg.Data[plan.parentCo+8 : plan.parentCo+12])
+	if plan.trailing == -1 {
+		rightmost = plan.rightmost
+	}
+	if err := t.writeIndexBalanceParentCells(plan, final, rightmost); err != nil {
+		return err
+	}
+	pp, err := storage.ParsePageInto(plan.parentPg.Data, int(t.pageSize), plan.parentCo, &storage.BTreePage{})
+	if err != nil {
+		return err
+	}
+	plan.parentPg.RefreshParsedBTree(int(t.pageSize), plan.parentCo, pp)
+	return t.pager.WritePage(plan.parentPg)
+}
+
+// indexBalanceParentSurvivors reads every parent cell not in the removal set,
+// rewriting the trailing cell's right pointer to the window's rightmost child.
+func (t *BTree) indexBalanceParentSurvivors(plan *indexBalanceParentPlan) ([][]byte, error) {
 	oldCount := int(plan.parent.CellCount)
 	removed := make(map[int]bool, len(plan.remove))
 	for _, idx := range plan.remove {
@@ -297,30 +324,36 @@ func (t *BTree) commitIndexBalanceParent(plan *indexBalanceParentPlan) error {
 		}
 		image, err := t.indexBalanceParentCell(plan.parentPg, plan.ptrBase, i)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if i == plan.trailing {
 			if len(image) < 4 {
-				return fmt.Errorf("btree: index balance: short parent cell")
+				return nil, fmt.Errorf("btree: index balance: short parent cell")
 			}
 			binary.BigEndian.PutUint32(image[:4], plan.rightmost)
 		}
 		survivors = append(survivors, image)
 	}
+	return survivors, nil
+}
+
+// indexBalanceParentFinalCells inserts the prepared boundary cells into the
+// survivor list at the validated insert slot.
+func indexBalanceParentFinalCells(plan *indexBalanceParentPlan, survivors [][]byte) ([][]byte, error) {
 	if plan.insertAt < 0 || plan.insertAt > len(survivors) {
-		return fmt.Errorf("btree: index balance: invalid parent insert slot")
+		return nil, fmt.Errorf("btree: index balance: invalid parent insert slot")
 	}
 	final := make([][]byte, 0, len(survivors)+len(plan.boundaries))
 	final = append(final, survivors[:plan.insertAt]...)
 	for _, b := range plan.boundaries {
 		final = append(final, b.encoded)
 	}
-	final = append(final, survivors[plan.insertAt:]...)
+	return append(final, survivors[plan.insertAt:]...), nil
+}
 
-	rightmost := binary.BigEndian.Uint32(plan.parentPg.Data[plan.parentCo+8 : plan.parentCo+12])
-	if plan.trailing == -1 {
-		rightmost = plan.rightmost
-	}
+// writeIndexBalanceParentCells lays the final cells out from the usable-space
+// end, writes the cell pointers and the header count/rightmost fields.
+func (t *BTree) writeIndexBalanceParentCells(plan *indexBalanceParentPlan, final [][]byte, rightmost uint32) error {
 	t.pager.PrepareWrite(plan.parentPg)
 	for i := plan.parentCo + 1; i < int(t.pageSize); i++ {
 		plan.parentPg.Data[i] = 0
@@ -338,10 +371,5 @@ func (t *BTree) commitIndexBalanceParent(plan *indexBalanceParentPlan) error {
 	binary.BigEndian.PutUint16(plan.parentPg.Data[plan.parentCo+3:plan.parentCo+5], uint16(len(final)))
 	binary.BigEndian.PutUint16(plan.parentPg.Data[plan.parentCo+5:plan.parentCo+7], uint16(end))
 	binary.BigEndian.PutUint32(plan.parentPg.Data[plan.parentCo+8:plan.parentCo+12], rightmost)
-	pp, err := storage.ParsePageInto(plan.parentPg.Data, int(t.pageSize), plan.parentCo, &storage.BTreePage{})
-	if err != nil {
-		return err
-	}
-	plan.parentPg.RefreshParsedBTree(int(t.pageSize), plan.parentCo, pp)
-	return t.pager.WritePage(plan.parentPg)
+	return nil
 }
