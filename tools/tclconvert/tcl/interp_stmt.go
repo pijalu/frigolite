@@ -47,51 +47,80 @@ func NotifyScriptVarTargets(script string) []string {
 // sets whose names appear here must reach the harness's runtime set before
 // the register snapshot (the callback bodies resolve them at invocation).
 func ScriptVarReads(script string) []string {
-	var names []string
-	seen := make(map[string]bool)
-	add := func(name string) {
-		name = strings.TrimSuffix(name, "(")
-		name = strings.TrimPrefix(name, "::")
-		if name == "" || seen[name] {
-			return
-		}
-		seen[name] = true
-		names = append(names, name)
+	collector := scriptVarReadCollector{seen: make(map[string]bool)}
+	collector.addGlobalReads(strings.Fields(script))
+	collector.addDollarReads(script)
+	return collector.names
+}
+
+// scriptVarReadCollector accumulates unique variable names in first-seen order.
+type scriptVarReadCollector struct {
+	names []string
+	seen  map[string]bool
+}
+
+// add normalizes and records one variable reference.
+func (c *scriptVarReadCollector) add(name string) {
+	name = strings.TrimSuffix(name, "(")
+	name = strings.TrimPrefix(name, "::")
+	if name == "" || c.seen[name] {
+		return
 	}
-	fields := strings.Fields(script)
+	c.seen[name] = true
+	c.names = append(c.names, name)
+}
+
+// addGlobalReads records the arguments of each `global` command.
+func (c *scriptVarReadCollector) addGlobalReads(fields []string) {
 	for i := 0; i < len(fields); i++ {
-		if fields[i] == "global" {
-			for j := i + 1; j < len(fields) && fields[j] != ";"; j++ {
-				add(fields[j])
-			}
+		if fields[i] != "global" {
+			continue
+		}
+		for j := i + 1; j < len(fields) && fields[j] != ";"; j++ {
+			c.add(fields[j])
 		}
 	}
+}
+
+// addDollarReads records every `$name` and `$name(key)` reference.
+func (c *scriptVarReadCollector) addDollarReads(script string) {
 	for pos := 0; pos < len(script); pos++ {
 		if script[pos] != '$' {
 			continue
 		}
 		pos++
 		start := pos
-		for pos < len(script) {
-			ch := script[pos]
-			if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == ':' {
-				pos++
-				continue
-			}
-			if ch == '(' {
-				pos++
-				for pos < len(script) && script[pos] != ')' {
-					pos++
-				}
-			}
-			break
-		}
+		pos = scanTclVarRefEnd(script, pos)
 		if pos > start {
-			add(script[start:pos])
+			c.add(script[start:pos])
 		}
 		pos--
 	}
-	return names
+}
+
+// scanTclVarRefEnd returns the end of one TCL variable reference.
+func scanTclVarRefEnd(script string, pos int) int {
+	for pos < len(script) {
+		ch := script[pos]
+		if isTclVarNameByte(ch) {
+			pos++
+			continue
+		}
+		if ch == '(' {
+			pos++
+			for pos < len(script) && script[pos] != ')' {
+				pos++
+			}
+		}
+		break
+	}
+	return pos
+}
+
+// isTclVarNameByte reports whether b may appear in a bare TCL variable name.
+func isTclVarNameByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
+		b >= '0' && b <= '9' || b == '_' || b == ':'
 }
 
 // commandEnableSharedCache records the sqlite3_enable_shared_cache C-API

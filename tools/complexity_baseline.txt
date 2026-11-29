@@ -17,7 +17,6 @@ gocognit	34	pager	(*Pager).CacheFlush	./internal/pager/pagercommit.go
 gocognit	36	pager	attachWalAtOpen	./internal/pager/pageropen.go
 gocognit	35	pager	(*walWriter).checkpoint	./internal/pager/wal.go
 gocognit	31	tcl	binaryFormatFields	./tools/tclconvert/tcl/interp_cmds.go
-gocognit	34	tcl	ScriptVarReads	./tools/tclconvert/tcl/interp_stmt.go
 gocyclo	16	frigolite	Open	./frigolite.go
 gocyclo	23	btree	(*BTree).gatherIndexInteriorOverride	./internal/btree/btree_index_balance_cascade.go
 gocyclo	22	btree	(*BTree).balanceIndexInteriorSplit	./internal/btree/btree_index_balance_interior.go
@@ -92,7 +91,6 @@ gocyclo	17	tcl	parseTclFormatSpec	./tools/tclconvert/tcl/interp_cmds.go
 gocyclo	24	tcl	(*Interp).cmdDoExecSQL	./tools/tclconvert/tcl/interp_sql.go
 gocyclo	19	tcl	(*Interp).dbEval	./tools/tclconvert/tcl/interp_sql.go
 gocyclo	18	tcl	(*Interp).PreScanCallbackTargets	./tools/tclconvert/tcl/interp_stmt.go
-gocyclo	22	tcl	ScriptVarReads	./tools/tclconvert/tcl/interp_stmt.go
 gocyclo	16	tcl	tclStringMatch	./tools/tclconvert/tcl/interp_string.go
 gocyclo	22	tcl	(*Interp).callProc	./tools/tclconvert/tcl/interp.go
 gocyclo	16	tcl	(*Interp).cmdSet	./tools/tclconvert/tcl/interp.go
