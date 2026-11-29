@@ -50,61 +50,8 @@ func commandLSort(i *Interp, rawWords []rawWord, args []string, localVars map[st
 		i.vars[""] = ""
 		return nil
 	}
-	mode := "ascii"
-	index := -1
-	decreasing := false
-	unique := false
-	rest := args
-	// consumed counts the option words, so the raw word of the list
-	// argument can be found (the raw words are parallel to the arguments).
-	consumed := 0
-	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
-		switch lsortOption(rest[0]) {
-		case "-ascii", "-integer", "-real", "-dictionary":
-			mode = strings.TrimPrefix(lsortOption(rest[0]), "-")
-			rest = rest[1:]
-			consumed++
-		case "-decreasing":
-			decreasing = true
-			rest = rest[1:]
-			consumed++
-		case "-increasing":
-			decreasing = false
-			rest = rest[1:]
-			consumed++
-		case "-unique":
-			unique = true
-			rest = rest[1:]
-			consumed++
-		case "-index":
-			if len(rest) < 2 {
-				i.vars[""] = ""
-				return nil
-			}
-			n, err := strconv.Atoi(rest[1])
-			if err != nil {
-				i.vars[""] = ""
-				return nil
-			}
-			index = n
-			rest = rest[2:]
-			consumed += 2
-		case "-command", "-stride", "-nocase":
-			// Not modelled: skip the option (and its argument for
-			// -command) so the list argument is still found.
-			isCommand := lsortOption(rest[0]) == "-command"
-			rest = rest[1:]
-			consumed++
-			if isCommand && len(rest) > 0 {
-				rest = rest[1:]
-				consumed++
-			}
-		default:
-			rest = rest[1:]
-			consumed++
-		}
-	}
-	if len(rest) == 0 {
+	cfg, rest, consumed, ok := parseLSortOptions(args)
+	if !ok || len(rest) == 0 {
 		i.vars[""] = ""
 		return nil
 	}
@@ -114,7 +61,7 @@ func commandLSort(i *Interp, rawWords []rawWord, args []string, localVars map[st
 	// (where7's count_steps_sort helper).
 	if id, ok := i.sortedRuntimeQuery(rawWords, consumed, rest[0]); ok {
 		if stmt := i.runtimeStatement(id); stmt != nil {
-			stmt.ResultTransform = lsortTransform(mode, decreasing, unique, index)
+			stmt.ResultTransform = lsortTransform(cfg.mode, cfg.decreasing, cfg.unique, cfg.index)
 		}
 		// The sorted rows exist only at run time: the value stays empty,
 		// as it was before the runtime value was marked. The sort itself
@@ -125,57 +72,142 @@ func commandLSort(i *Interp, rawWords []rawWord, args []string, localVars map[st
 	}
 	items := splitList(rest[0])
 	key := func(s string) string {
-		if index < 0 {
+		if cfg.index < 0 {
 			return s
 		}
 		parts := splitList(s)
-		if index >= len(parts) {
+		if cfg.index >= len(parts) {
 			return ""
 		}
-		return parts[index]
+		return parts[cfg.index]
 	}
 	sort.SliceStable(items, func(a, b int) bool {
 		ka, kb := key(items[a]), key(items[b])
-		var less bool
-		switch mode {
-		case "integer":
-			ia, oka := tclIntegerValue(ka)
-			ib, okb := tclIntegerValue(kb)
-			switch {
-			case oka && okb:
-				less = ia < ib
-			case oka:
-				less = true
-			case okb:
-				less = false
-			default:
-				less = ka < kb
-			}
-		case "real":
-			fa, oka := tclRealValue(ka)
-			fb, okb := tclRealValue(kb)
-			switch {
-			case oka && okb:
-				less = fa < fb
-			case oka:
-				less = true
-			case okb:
-				less = false
-			default:
-				less = ka < kb
-			}
-		case "dictionary":
-			less = strings.ToLower(ka) < strings.ToLower(kb)
-		default: // -ascii
-			less = ka < kb
-		}
-		if decreasing {
+		less := lsortLess(ka, kb, cfg.mode)
+		if cfg.decreasing {
 			return !less && ka != kb
 		}
 		return less
 	})
 	i.vars[""] = tclList(items)
 	return nil
+}
+
+// lsortConfig holds the resolved options that affect sorting.
+type lsortConfig struct {
+	mode       string
+	index      int
+	decreasing bool
+	unique     bool
+}
+
+// parseLSortOptions resolves the leading option words and returns the list
+// argument with the number of consumed raw words.
+func parseLSortOptions(args []string) (lsortConfig, []string, int, bool) {
+	cfg := lsortConfig{mode: "ascii", index: -1}
+	rest := args
+	consumed := 0
+	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+		next, advance, ok := applyLSortOption(&cfg, rest)
+		if !ok {
+			return cfg, nil, consumed, false
+		}
+		rest, consumed = next, consumed+advance
+	}
+	return cfg, rest, consumed, true
+}
+
+// applyLSortOption applies one leading lsort option word.
+func applyLSortOption(cfg *lsortConfig, rest []string) ([]string, int, bool) {
+	opt := lsortOption(rest[0])
+	switch opt {
+	case "-ascii", "-integer", "-real", "-dictionary":
+		cfg.mode = strings.TrimPrefix(opt, "-")
+		return rest[1:], 1, true
+	case "-decreasing":
+		cfg.decreasing = true
+		return rest[1:], 1, true
+	case "-increasing":
+		cfg.decreasing = false
+		return rest[1:], 1, true
+	case "-unique":
+		cfg.unique = true
+		return rest[1:], 1, true
+	case "-index":
+		return applyLSortIndexOption(cfg, rest)
+	case "-command", "-stride", "-nocase":
+		next, advance := skipLSortOption(opt, rest)
+		return next, advance, true
+	default:
+		return rest[1:], 1, true
+	}
+}
+
+// applyLSortIndexOption parses an -index option and its argument.
+func applyLSortIndexOption(cfg *lsortConfig, rest []string) ([]string, int, bool) {
+	if len(rest) < 2 {
+		return nil, 0, false
+	}
+	n, err := strconv.Atoi(rest[1])
+	if err != nil {
+		return nil, 0, false
+	}
+	cfg.index = n
+	return rest[2:], 2, true
+}
+
+// skipLSortOption skips an unmodelled option and, for -command, its argument.
+func skipLSortOption(opt string, rest []string) ([]string, int) {
+	if opt == "-command" && len(rest) > 1 {
+		return rest[2:], 2
+	}
+	return rest[1:], 1
+}
+
+// lsortLess compares two keys using the resolved lsort mode.
+func lsortLess(ka, kb, mode string) bool {
+	switch mode {
+	case "integer":
+		return lsortIntegerLess(ka, kb)
+	case "real":
+		return lsortRealLess(ka, kb)
+	case "dictionary":
+		return strings.ToLower(ka) < strings.ToLower(kb)
+	default:
+		return ka < kb
+	}
+}
+
+// lsortIntegerLess compares two keys as Tcl integers.
+func lsortIntegerLess(ka, kb string) bool {
+	ia, oka := tclIntegerValue(ka)
+	ib, okb := tclIntegerValue(kb)
+	switch {
+	case oka && okb:
+		return ia < ib
+	case oka:
+		return true
+	case okb:
+		return false
+	default:
+		return ka < kb
+	}
+}
+
+// lsortRealLess compares two keys as Tcl reals.
+func lsortRealLess(ka, kb string) bool {
+	fa, oka := tclRealValue(ka)
+	fb, okb := tclRealValue(kb)
+	switch {
+	case oka && okb:
+		return fa < fb
+	case oka:
+		return true
+	case okb:
+		return false
+	default:
+		return ka < kb
+	}
 }
 
 // sortedRuntimeQuery reports the query whose rows a sort operates on. The
