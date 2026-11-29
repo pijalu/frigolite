@@ -867,6 +867,9 @@ func (t *BTree) locateChildAmong(pageNums []uint32, child uint32) (uint32, error
 //   - TABLE trees: binary search on rowids (see the comment below).
 func (t *BTree) findChildPageForInsert(pg *pager.Page, page *storage.BTreePage, cell *storage.Cell) (uint32, error) {
 	if !t.isTable {
+		if t.insertProbe != nil && t.keyInfo != nil {
+			return t.findChildIndexForInsertUnpacked(pg, page)
+		}
 		return t.findChildIndexForInsert(pg, page, cell.Payload)
 	}
 	coff := contentOffset(pg.PageNum)
@@ -920,6 +923,31 @@ func (t *BTree) findChildIndexForInsert(pg *pager.Page, page *storage.BTreePage,
 			return 0, fmt.Errorf("btree: interior %d divider %d undecodable: %w", pg.PageNum, mid, err)
 		}
 		if t.compareKey(payload, key) <= 0 {
+			lo = mid + 1 // key >= divider: it belongs right of this divider
+		} else {
+			child = binary.BigEndian.Uint32(pg.Data[off : off+4])
+			hi = mid - 1
+		}
+	}
+	return child, nil
+}
+
+// findChildIndexForInsertUnpacked is findChildIndexForInsert's unpacked
+// probe form: the same divider walk comparing each divider against the
+// armed insert probe in place.
+func (t *BTree) findChildIndexForInsertUnpacked(pg *pager.Page, page *storage.BTreePage) (uint32, error) {
+	coff := contentOffset(pg.PageNum)
+	ptrBase := coff + cellPtrOffset(page.PageType) - 8
+	lo, hi := 0, int(page.CellCount)-1
+	child := page.RightmostPtr
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		off := int(storage.CellPointer(pg.Data, ptrBase, mid, int(t.pageSize)))
+		payload, err := t.dividerFullPayload(pg, off)
+		if err != nil {
+			return 0, fmt.Errorf("btree: interior %d divider %d undecodable: %w", pg.PageNum, mid, err)
+		}
+		if t.compareKeyInsert(payload) <= 0 {
 			lo = mid + 1 // key >= divider: it belongs right of this divider
 		} else {
 			child = binary.BigEndian.Uint32(pg.Data[off : off+4])

@@ -104,6 +104,31 @@ phase-isolated scan A/B 35.1-35.3M -> 64.5-65.0M rows/s = **1.85×**;
 the scan gap is now ~1.13× vs the oracle. Pins (TestScanAggTypedFeed)
 + package tests green; full coverage gate NEW=0 at 67.9%.
 
+## Insert probe descent LANDED (2026-11-30)
+
+The insert phase's #1 engine site was the same comparator class as the
+delete's: the index-insert descent (findInsertPositionIndex /
+findChildIndexForInsert) compared the packed new-cell payload against
+stored cells through RecordPayloadCompare (10.5% of a 500k-row indexed
+insert's samples, decode+boxing under it). Landed: writeIndexCell arms
+`SetInsertProbe(payload, values)` on its function-local index tree, and
+the two insert-position searches gain unpacked variants
+(`findInsertPositionIndexUnpacked` / `findChildIndexForInsertUnpacked`)
+comparing stored cells in place via `compareKeyInsert` — whose anomaly
+fallback is the PACKED comparator against the pending payload. The probe
+is consulted ONLY by the insert-position searches: compareKey itself also
+serves stored-vs-stored sorts (split redistribution), where a probe
+comparison would be meaningless — that distinction is the first draft's
+bug (a global compareKey route), and the second draft's lesson: the
+fallback's packed operand must be SET (the first draft compared against a
+nil pendingPayload, corrupting >16-field index inserts — existsexpr-5.5.2
+in gate mode, 33-column records over the packed form's 16-field refusal).
+Reinit clears the probe state (pool hygiene).
+
+Evidence: insert A/B 188.4k median → 207.6k = **1.10×** (gap 4.94× →
+~4.4×); byte-identical file A/B; btree + execdml tests green; two gate
+runs bracketed the fallback bug (NEW=1 before the fix, **NEW=0 after**).
+
 ## Indexed-select memo pair LANDED (2026-11-30, 29bf7fabd)
 
 The indexed-select engine window was NOT diffuse once subtree-attributed:

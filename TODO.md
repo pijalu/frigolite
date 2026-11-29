@@ -265,7 +265,7 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    indexed-select 2.56x (stat-probe + KeyInfo memo pair landed 1.19x),
    indexed-update ~3x (probe memo landed), count-star 6.95x, point-delete
    landed 1.20x / indexed-delete 1.10x via the packed-vs-unpacked
-   comparator, insert 4.94x
+   comparator, insert ~4.4x (the insert-probe descent landed 1.10x)
    (index maintenance; balanceIndexLeafSplit 70% of InsertCell), scan
    lane fusion queued. Restart recipes in
    `portplan/PLAN_2026-11-29_INDEX_PERF.md`; handoff

@@ -46,7 +46,11 @@ func (t *BTree) writeLeafCell(pg *pager.Page, page *storage.BTreePage, newCell *
 		if t.isTable {
 			insertIdx = t.findInsertPositionTable(pg, page, newCell.RowID)
 		} else {
-			insertIdx = t.findInsertPositionIndex(pg, page, newCell.Payload)
+			if t.insertProbe != nil && t.keyInfo != nil {
+				insertIdx = t.findInsertPositionIndexUnpacked(pg, page)
+			} else {
+				insertIdx = t.findInsertPositionIndex(pg, page, newCell.Payload)
+			}
 		}
 	}
 
@@ -645,6 +649,31 @@ func (t *BTree) findInsertPositionIndex(pg *pager.Page, page *storage.BTreePage,
 			return lo
 		}
 		if t.compareKey(full.Payload, key) < 0 {
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+// findInsertPositionIndexUnpacked is findInsertPositionIndex's unpacked
+// probe form: the same binary search comparing each stored cell against the
+// armed insert probe in place (compareKeyInsert's packed fallback covers
+// anomalies per comparison).
+func (t *BTree) findInsertPositionIndexUnpacked(pg *pager.Page, page *storage.BTreePage) int {
+	lo, hi := 0, int(page.CellCount)-1
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		cell, err := storage.DecodeCell(pg.Data, int(storage.CellPointer(pg.Data, contentOffset(pg.PageNum), mid, int(t.pageSize))), storage.CellIndexLeaf, int(t.usableSize))
+		if err != nil {
+			return lo
+		}
+		full, err := t.readOverflow(cell)
+		if err != nil {
+			return lo
+		}
+		if t.compareKeyInsert(full.Payload) < 0 {
 			lo = mid + 1
 		} else {
 			hi = mid - 1

@@ -326,9 +326,14 @@ func (e *DMLExecutor) writeIndexCell(def indexDef, colDefs []sql.ColumnDef, tabl
 	// install the collation-aware comparator before the insert — extended
 	// over the WR PK tail for WITHOUT ROWID tables.
 	e.installIndexWriteOrder(idxTree, def, colDefs, tableSQL, plan)
+	// The descent's probe is the decoded new-row values (in place, no
+	// boxing); the packed payload remains the written bytes.
+	idxTree.SetInsertProbe(payload, indexValues)
 	if err := idxTree.InsertCell(idxCell); err != nil {
+		idxTree.SetInsertProbe(nil, nil)
 		return err
 	}
+	idxTree.SetInsertProbe(nil, nil)
 	if idxTree.RootPage() != def.RootPage {
 		e.updateIndexRootPage(def.Name, def.Ctx, idxTree.RootPage())
 	}

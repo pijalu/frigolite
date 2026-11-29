@@ -166,6 +166,8 @@ func (t *BTree) Reinit(pg *pager.Pager, rootPage uint32, isTable bool) *BTree {
 	t.gen++
 	t.initFrom(pg, rootPage, isTable, false)
 	t.keyCompare = nil
+	t.keyInfo, t.keyLookup = nil, nil
+	t.insertProbe, t.pendingPayload = nil, nil
 	t.insDepth = 0
 	t.closed = false
 	return t

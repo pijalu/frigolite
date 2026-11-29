@@ -145,6 +145,14 @@ type BTree struct {
 	// with the same field/collation semantics the packed comparator uses.
 	keyInfo   *KeyInfo
 	keyLookup CollationLookup
+	// insertProbe is the unpacked form of an index insert's pending cell:
+	// writeIndexCell sets it before InsertCell so the descent's compareKey
+	// walks stored cells in place against the decoded new-row values
+	// (no probe re-decode, no cell-side boxing). compareKey routes to it
+	// only while a keyInfo comparator is installed and the probe is plain
+	// scalars — the equivalence-matrix contract.
+	insertProbe     []interface{}
+	pendingPayload  []byte
 	isSchema   bool // true for the sqlite_schema btree (sqlite_schema's allocations bypass the freelist so the schema btree's pages don't take slots from the user-rootpage range; SQLite btree.c::btreeCreateTable uses meta[3] to track the highest rootpage and allocates rootpages at meta[3]+1)
 
 	// Statement-scoped cursor ownership. Cursors opened from this wrapper
@@ -209,8 +217,35 @@ func (t *BTree) SetKeyCompare(fn func(a, b []byte) int) {
 	t.keyCompare = fn
 }
 
+// SetInsertProbe arms the unpacked-probe descent for the next index insert:
+// payload is the pending cell's encoded bytes (the anomaly fallback's packed
+// operand) and values its decoded fields in KeyInfo order (plain scalars
+// only — the same contract indexUnpackedCompare guards). Only the
+// insert-position searches (compareKeyInsert) consult them; stored-vs-stored
+// comparisons (split redistribution) keep the packed comparator.
+func (t *BTree) SetInsertProbe(payload []byte, values []interface{}) {
+	t.pendingPayload = payload
+	t.insertProbe = values
+}
+
+// compareKeyInsert orders a stored index cell against the ARMED insert
+// probe — the insert-position searches' in-place comparison. Falls back to
+// the packed comparator against the pending payload per comparison on any
+// anomaly the in-place path does not cover (identical semantics for plain
+// scalars: encodeInt64Size always picks an int serial for a real int64, so
+// encoded classes and value classes agree).
+func (t *BTree) compareKeyInsert(stored []byte) int {
+	if rc, ok := indexUnpackedCompare(stored, t.insertProbe, t.keyInfo, t.keyLookup); ok {
+		return rc
+	}
+	return t.keyCompare(stored, t.pendingPayload)
+}
+
 // compareKey orders two index-leaf payloads using the installed comparator
-// or the default raw-byte comparison.
+// or the default raw-byte comparison. NOTE: an armed insert probe does NOT
+// route here — compareKey also serves stored-vs-stored sorts (split
+// redistribution) where a probe comparison would be meaningless; only the
+// insert-position searches consult the probe (compareKeyInsert).
 func (t *BTree) compareKey(a, b []byte) int {
 	if t.keyCompare != nil {
 		return t.keyCompare(a, b)
