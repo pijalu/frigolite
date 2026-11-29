@@ -511,87 +511,81 @@ func vtabDistinctColumns(s *sql.SelectStmt) []sql.Expr {
 }
 
 func vtabOrderByTerms(opts *VtabScanOptions, tableName string, columnNames []string) []vtab.IndexOrderBy {
-	// WHERE_GROUPBY parity (select.c:8615's WhereBegin passes pGroupBy as
-	// the ordering list): the GROUP BY's terms are the ordering candidates
-	// offered to xBestIndex for aggregate scans — the consumption only
-	// requires each group to arrive contiguously, not a full sort (where.c
-	// marks it with WHERE_GROUPBY and wherePathSatisfiesOrderBy skips the
-	// ASC/DESC checks for it).
-	// WHERE_DISTINCTBY parity (select.c:8616's WhereBegin passes pDistinct
-	// as the ordering list): the DISTINCT's own select-list columns are the
-	// ordering candidates for the DISTINCT scans without a statement ORDER
-	// BY (bestindexF's 2.3/2.4/2.5: the module's idxStr carries the ORDER BY
-	// the module applies in xFilter).
+	// WHERE_GROUPBY / WHERE_DISTINCTBY parity: GROUP BY and DISTINCT terms are
+	// the ordering candidates when there is no statement ORDER BY.
 	if len(opts.OrderBy) == 0 && opts.Distinct && len(opts.GroupBy) == 0 && len(opts.DistinctCols) > 0 {
-		cols := newVtabColumnIndex(columnNames)
-		var out []vtab.IndexOrderBy
-		for _, term := range opts.DistinctCols {
-			if isVtabConstExpr(term) {
-				continue
-			}
-			colExpr, collateName, ok := vtabOrderColumn(term)
-			if !ok {
-				return nil
-			}
-			col, ok := cols.resolve(colExpr, tableName)
-			if !ok {
-				return nil
-			}
-			if collateName != "" && col >= 0 && !strings.EqualFold(collateName, "BINARY") {
-				return nil
-			}
-			out = append(out, vtab.IndexOrderBy{Column: col})
+		out, ok := vtabPlainOrderTerms(opts.DistinctCols, newVtabColumnIndex(columnNames), tableName)
+		if !ok {
+			return nil
 		}
 		return out
 	}
 	if len(opts.OrderBy) == 0 && len(opts.GroupBy) > 0 {
-		cols := newVtabColumnIndex(columnNames)
-		var out []vtab.IndexOrderBy
-		for _, term := range opts.GroupBy {
-			if isVtabConstExpr(term) {
-				continue
-			}
-			colExpr, collateName, ok := vtabOrderColumn(term)
-			if !ok {
-				return nil
-			}
-			col, ok := cols.resolve(colExpr, tableName)
-			if !ok {
-				return nil
-			}
-			if collateName != "" && col >= 0 && !strings.EqualFold(collateName, "BINARY") {
-				return nil
-			}
-			out = append(out, vtab.IndexOrderBy{Column: col})
+		out, ok := vtabPlainOrderTerms(opts.GroupBy, newVtabColumnIndex(columnNames), tableName)
+		if !ok {
+			return nil
 		}
 		return out
 	}
 	if len(opts.OrderBy) == 0 {
 		return nil
 	}
-	cols := newVtabColumnIndex(columnNames)
+	out, ok := vtabOrderedOrderTerms(opts.OrderBy, newVtabColumnIndex(columnNames), tableName)
+	if !ok {
+		return nil
+	}
+	return out
+}
+
+// vtabPlainOrderTerms resolves DISTINCT/GROUP BY terms without direction flags.
+func vtabPlainOrderTerms(terms []sql.Expr, cols vtabColumnIndex, tableName string) ([]vtab.IndexOrderBy, bool) {
 	var out []vtab.IndexOrderBy
-	for _, term := range opts.OrderBy {
+	for _, term := range terms {
+		if isVtabConstExpr(term) {
+			continue
+		}
+		col, ok := vtabOrderTermIndex(term, cols, tableName)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, vtab.IndexOrderBy{Column: col})
+	}
+	return out, true
+}
+
+// vtabOrderedOrderTerms resolves statement ORDER BY terms with direction flags.
+func vtabOrderedOrderTerms(terms []sql.OrderByTerm, cols vtabColumnIndex, tableName string) ([]vtab.IndexOrderBy, bool) {
+	var out []vtab.IndexOrderBy
+	for _, term := range terms {
 		if isVtabConstExpr(term.Expr) {
 			continue // constant ORDER BY terms are skipped in both loops
 		}
 		if vtabBigNullOrdering(term) {
-			return nil
+			return nil, false
 		}
-		colExpr, collateName, ok := vtabOrderColumn(term.Expr)
+		col, ok := vtabOrderTermIndex(term.Expr, cols, tableName)
 		if !ok {
-			return nil
-		}
-		col, ok := cols.resolve(colExpr, tableName)
-		if !ok {
-			return nil
-		}
-		if collateName != "" && col >= 0 && !strings.EqualFold(collateName, "BINARY") {
-			return nil
+			return nil, false
 		}
 		out = append(out, vtab.IndexOrderBy{Column: col, Desc: term.Desc})
 	}
-	return out
+	return out, true
+}
+
+// vtabOrderTermIndex resolves one ordering expression to a vtab column index.
+func vtabOrderTermIndex(expr sql.Expr, cols vtabColumnIndex, tableName string) (int, bool) {
+	colExpr, collateName, ok := vtabOrderColumn(expr)
+	if !ok {
+		return 0, false
+	}
+	col, ok := cols.resolve(colExpr, tableName)
+	if !ok {
+		return 0, false
+	}
+	if collateName != "" && col >= 0 && !strings.EqualFold(collateName, "BINARY") {
+		return 0, false
+	}
+	return col, true
 }
 
 // vtabDistinctHint computes the sqlite3_vtab_distinct() hint (where.c
