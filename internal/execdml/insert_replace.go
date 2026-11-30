@@ -17,9 +17,15 @@ import (
 	"github.com/pijalu/frigolite/internal/util"
 )
 
-func (e *DMLExecutor) collectReplaceConflicts(pg *pager.Pager, tableEntry *schema.Entry, colDefs []sql.ColumnDef, colIndex map[string]int, values []interface{}, replaceRowID int64) ([]conflictRow, bool, error) {
+// collectReplaceConflicts gathers conflicting rows. excludeValues is non-nil
+// for UPDATE REPLACE, whose own OLD row must never be deleted as a conflict
+// (WR rows all share synthetic rowid 0, so a rowid exclusion cannot work).
+func (e *DMLExecutor) collectReplaceConflicts(pg *pager.Pager, tableEntry *schema.Entry, colDefs []sql.ColumnDef, colIndex map[string]int, values []interface{}, replaceRowID int64, excludeValues []interface{}) ([]conflictRow, bool, error) {
 	seen := make(map[string]bool)
 	keyer := newConflictKeyer(tableEntry, colDefs)
+	if excludeValues != nil {
+		seen[keyer.key(replaceRowID, excludeValues)] = true
+	}
 	var conflicts []conflictRow
 	for {
 		foundID, foundVals, found, err := e.findNextReplaceConflict(pg, tableEntry, colDefs, colIndex, values, replaceRowID, seen, keyer)

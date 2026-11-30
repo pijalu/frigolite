@@ -3496,3 +3496,23 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   implementing a transferred recipe. The count's residual (~7×) is the
   pager page-access floor (map+mutex); a version-counter/direct-ref
   pager change is its own parked unit.
+
+- WITHOUT ROWID UPDATE after ADD COLUMN: SQLite's ADD COLUMN is metadata-only;
+  physical rows keep the old field count. Deleting old rows by a freshly
+  encoded full record misses them. Delete by snapshot PRIMARY KEY projection
+  with the existing PK-key cell matcher; keep rowid tables on delete-by-rowid.
+- UPDATE ... ON CONFLICT REPLACE on a WITHOUT ROWID table: every cell has
+  synthetic rowid 0, so rowid-based conflict exclusion deletes the row being
+  updated. Seed conflict collection's seen set from OLD declared values.
+- Mixed CREATE INDEX key lists: the parser flattens only simple column/string/
+  numeric terms into `CreateIndexStmt.Columns`. When `len(Columns) != len(Terms)`,
+  CREATE INDEX backfill must use canonical `Terms` strings for every key, or it
+  writes a shorter key and integrity_check reports every row missing.
+- Expression-index seek affinity: C's `sqlite3ExprAffinity` does NOT propagate a
+  regular function's first-argument affinity. Only `affExpr==SQLITE_AFF_DEFER`
+  (synthetic coalesce from USING) defers. Propagating INTEGER affinity through
+  `lower(integer_col)` turns text index keys into numeric probes and loses rows.
+- Memoized WHERE-ref skeleton for range seeks: store the raw BinaryOp operator
+  for structural replay, but a separate normalized seek operator with the
+  constant-left flip applied. Publishing the raw operator makes the seek
+  executor's `(col, op)` set lookup miss and silently degrades to a table scan.

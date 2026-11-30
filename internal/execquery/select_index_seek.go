@@ -789,8 +789,11 @@ func (e *SelectEngine) indexSeekAffinityValue(colDefs []sql.ColumnDef, col strin
 // indexExprAffinityType resolves an expression index key's result affinity
 // the way C's sqlite3ExprAffinity does for the shapes the planner can seek:
 // CAST carries its target type, a column carries its declared type, and a
-// COLLATE/+ wrapper passes its operand's affinity through. The seek constant
-// must be converted to that affinity before probing the stored key.
+// COLLATE/+ wrapper passes its operand's affinity through. A regular function
+// call has NO result affinity (expr.c only defers for affExpr==SQLITE_AFF_DEFER,
+// which the parser sets for synthetic coalesce terms, not for lower() etc.),
+// so applying its argument's affinity to the seek bound would turn text keys
+// such as lower(INTEGER_COLUMN) into numeric probes and miss every row.
 func (e *SelectEngine) indexExprAffinityType(exprSQL string, colDefs []sql.ColumnDef) string {
 	stmts, err := parse.ParseSQL("SELECT " + exprSQL)
 	if err != nil || len(stmts) == 0 {
@@ -812,12 +815,6 @@ func indexExprAffinity(expr sql.Expr, colDefs []sql.ColumnDef) string {
 		return v.AsType
 	case *sql.ColumnRef:
 		return indexColumnAffinityType(v, colDefs)
-	case *sql.FuncCall:
-		// SQLite defers a function's affinity to its first argument for
-		// the functions whose affExpr is SQLITE_AFF_DEFER.
-		if len(v.Args) > 0 {
-			return indexExprAffinity(v.Args[0], colDefs)
-		}
 	}
 	return ""
 }

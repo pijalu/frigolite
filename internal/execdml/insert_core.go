@@ -700,13 +700,20 @@ func (e *DMLExecutor) checkUniqueIndexExcluding(tableEntry *schema.Entry, colDef
 // (replaceRowID), firing BEFORE and AFTER DELETE triggers for each deleted row
 // (SQLite REPLACE semantics).
 func (e *DMLExecutor) replaceDeleteConflicts(pg *pager.Pager, tableEntry *schema.Entry, colDefs []sql.ColumnDef, values []interface{}, replaceRowID int64) *Result {
+	return e.replaceDeleteConflictsExcluding(pg, tableEntry, colDefs, values, replaceRowID, nil)
+}
+
+// replaceDeleteConflictsExcluding is replaceDeleteConflicts with an optional
+// OLD-row identity to exclude (UPDATE REPLACE must not delete the row it is
+// updating). INSERT REPLACE passes nil and keeps its existing semantics.
+func (e *DMLExecutor) replaceDeleteConflictsExcluding(pg *pager.Pager, tableEntry *schema.Entry, colDefs []sql.ColumnDef, values []interface{}, replaceRowID int64, excludeValues []interface{}) *Result {
 	colIndex := e.columnIndexFor(colDefs)
 	// Collect ALL currently-conflicting rows BEFORE firing any triggers.
 	// Rows inserted by triggers during the deletes are NOT re-deleted; if
 	// they conflict with the new row, the subsequent INSERT reports the
 	// UNIQUE/CHECK error (matching SQLite, which does not loop over
 	// trigger-inserted rows).
-	conflicts, _, confErr := e.collectReplaceConflicts(pg, tableEntry, colDefs, colIndex, values, replaceRowID)
+	conflicts, _, confErr := e.collectReplaceConflicts(pg, tableEntry, colDefs, colIndex, values, replaceRowID, excludeValues)
 	if confErr != nil {
 		return &Result{Error: confErr}
 	}

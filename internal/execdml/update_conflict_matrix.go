@@ -128,7 +128,7 @@ func (e *DMLExecutor) resolvePerRowConflict(conflictErr error, c updateChange, t
 		return false, nil
 	case "REPLACE":
 		// Delete every conflicting row, then apply the change.
-		if rres := e.replaceDeleteConflicts(e.ctx.Pager(), tableEntry, colDefs, c.values, c.rowID); rres.Error != nil {
+		if rres := e.replaceDeleteConflictsExcluding(e.ctx.Pager(), tableEntry, colDefs, c.values, c.rowID, c.oldValues); rres.Error != nil {
 			e.ctx.RollbackPagerStatement(e.ctx.Pager(), stmt)
 			return false, rres
 		}

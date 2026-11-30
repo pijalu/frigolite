@@ -3,10 +3,10 @@
 ## State
 
 - Active goal: `daring.elk`.
-- Todo `t1` in progress: write plan/handoff.
-- HEAD at plan creation: `07234c7b7`; clean before plan files.
+- Todo `t3` in progress: WR UPDATE identity and linked index/planner gaps.
+- HEAD at plan creation: `07234c7b7`; WP1 committed as `40944260b`.
 - Plan: `portplan/PLAN_2026-11-30_REVIEWED_FIXES.md`.
-- No engine code changed yet.
+- Engine changes for WP1b–WP1f are implemented but not yet committed.
 
 ## Evidence carried from review
 
@@ -42,14 +42,38 @@
   `current=1011 baseline=1028 NEW=0 STOCHASTIC=0 GONE=17`.
 - `FRIGOLITE_TEST=__none__ go test ./...` and SOLID gate green.
 
+## WP1b–WP1f state (2026-11-30, implemented)
+
+- WP1b: UPDATE conflict REPLACE excludes the row being updated through OLD
+  declared values; WR cells all use synthetic rowid 0.
+- WP1c: WR UPDATE deletes old cells by snapshot PRIMARY KEY projection, so rows
+  written before a metadata-only `ALTER TABLE ADD COLUMN` still match.
+- WP1d: `indexKeyExprs` falls back to all canonical `Terms` when the parser's
+  flattened `Columns` list is shorter; mixed plain/expression indexes backfill
+  with every key.
+- WP1e: regular function calls carry no result affinity. Removed first-arg
+  affinity propagation so `lower(INTEGER_COLUMN)` probes text index keys.
+- WP1f: memoized WHERE refs store a normalized seek operator separately from
+  the raw operator; `constant > column` drives the index as `column < constant`.
+- Native pins: `frigolite_wr_update_replace_test.go`,
+  `frigolite_wr_update_add_column_test.go`,
+  `frigolite_mixed_expression_index_test.go`,
+  `frigolite_reversed_comparison_index_test.go`.
+- Targeted testgen green: `conflict2 indexexpr1 indexexpr2 intpkey upsert1
+  upsert4`.
+- Final Go gates green: non-root packages, root native tests, SOLID.
+- Quality gate: staticcheck green; no NEW gocognit/gocyclo findings versus
+  HEAD (remaining findings are pre-existing).
+- Sharded full harness: `current=1008 baseline=1028 NEW=0 STOCHASTIC=0
+  GONE=20`; run dir `/var/folders/gw/.../frigolite-shards.FnyL5N`.
+
 ## Restart point
 
-1. Finish `t1`: commit plan/handoff only if desired; otherwise keep as
-   uncommitted planning files.
-2. Start `t2`: reproduce UPSERT/IPK and WITHOUT ROWID UPDATE identity natively.
-3. Read `internal/execdml/insert.go`, `internal/execdml/update.go`, SQLite
-   `insert.c`/`update.c`; write native RED pin before engine edits.
-4. Commit WP1 as one unit after targeted + full verification.
+1. Commit WP1b–WP1f as one DML/planner unit after final harness leaf check.
+2. Start `t4`: isolate the exact backup arm with a native pin; the generated
+   `backup` package still reports `wrong # of entries in index i1`.
+3. Then `t5` page size, `t6` FTS3, `t7` shadow guard, and the remaining
+   converter/DDL/planner packages in the plan order.
 
 ## Decisions
 

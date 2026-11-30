@@ -60,6 +60,119 @@ Plan:
 5. Verify: targeted packages `upsert1 upsert4 intpkey conflict2 indexexpr1`,
    native pins, `go test ./...`, SOLID, full harness leaf diff.
 
+### WP1b — WITHOUT ROWID UPDATE REPLACE self-exclusion (P0)
+
+Evidence:
+
+- `conflict2-9.24` fails with `WITHOUT ROWID UPDATE deleted 0 old rows,
+  expected 1`; `indexexpr1-260` has the same error after
+  `ALTER TABLE ADD COLUMN`.
+- Native minimal repro: WR table with `c UNIQUE ON CONFLICT REPLACE`;
+  rows `(1,1,1,1,1)` and `(2,2,2,2,2)`; `REPLACE` row `(3,3,1,3,3)`;
+  `UPDATE t2 SET c=c-1 WHERE c=2` fails. sqlite3 3.54 final row is
+  `(2,2,1,2,2)`.
+- `internal/execdml/update_conflict_matrix.go:131` calls
+  `replaceDeleteConflicts` without excluding the updated row. WR rows all
+  have synthetic rowid 0, so the rowid-based exclusion cannot work.
+
+Plan:
+
+1. Add an explicit OLD-row exclusion to REPLACE conflict collection.
+2. Keep INSERT REPLACE behavior unchanged (no exclusion).
+3. Seed the existing `conflictKeyer.seen` map from the UPDATE's `c.oldValues`
+   so every conflict probe — rowid, unique index, unique columns, composite
+   groups — skips the row being updated.
+4. Native RED pin + targeted `conflict2`/`indexexpr1` + full gate.
+
+### WP1c — WITHOUT ROWID UPDATE after ADD COLUMN (P0)
+
+Evidence:
+
+- `indexexpr1-260` fails with `WITHOUT ROWID UPDATE deleted 0 old rows,
+  expected 6` after `ALTER TABLE t1 ADD COLUMN d`. sqlite3 3.54 succeeds.
+- Native reproduction: `CREATE TABLE t1(id ANY PRIMARY KEY, a,b,c) WITHOUT
+  ROWID`; create expression index; `ALTER TABLE t1 ADD COLUMN d`;
+  `UPDATE t1 SET d=length(a)` fails and leaves all `d` NULL.
+- `internal/execdml/update_apply_rows.go:44-55` encodes the full OLD row in
+  current declared/storage order and deletes an exact payload. SQLite
+  ADD COLUMN is metadata-only, so existing WR cells still have the old
+  field count; the padded encoded payload never matches.
+
+Plan:
+
+1. Keep the native RED pin and oracle row set from the reproducer.
+2. Delete WR UPDATE old rows by their snapshot PRIMARY KEY projection, using
+   the existing `WRCellMatchesPKKeys` comparator (PK-first storage remap,
+   per-column collation, interior-cell-safe `DeleteIndexEntries`).
+3. Keep rowid-table delete-by-rowid unchanged.
+4. Verify native pin, `indexexpr1`, `conflict2`, `upsert1/4`, full unit gates,
+   harness leaf diff, and commit with WP1b if green.
+
+### WP1d — Mixed plain/expression CREATE INDEX keys (P0)
+
+Evidence:
+
+- `indexexpr1-130` returns no rows and `indexexpr1-400/500/900` report every
+  row missing from expression indexes whose key list mixes plain columns and
+  expressions, e.g. `CREATE INDEX t1ba ON t1(b,substr(a,2,3),c)`.
+- `internal/parse/parser_rules_ddl.go:145-161` appends to
+  `CreateIndexStmt.Columns` only for ColumnRef/StringLit/NumericLit terms,
+  dropping the expression term from the flattened key list. `indexKeyExprs`
+  prefers the flattened list when non-empty, so CREATE INDEX backfill writes
+  `[b,rowid]` instead of `[b,substr(a,2,3),c,rowid]`.
+
+Plan:
+
+1. Native RED pin for mixed index results plus `PRAGMA integrity_check`.
+2. In `indexKeyExprs`, use the flattened `Columns` only when its length
+   matches `Terms`; for a mixed list fall back to canonical `Terms` strings
+   for every key, which `indexKeyForCreate` already evaluates.
+3. Keep `Terms` as the validation source; keep `RawSQL` as the stored schema
+   SQL so no textual schema change leaks.
+4. Verify native pin, `indexexpr1`, full gate, harness leaf diff.
+
+### WP1e — Expression index lookup with INTEGER affinity (P0)
+
+Evidence:
+
+- `indexexpr1-1610`: `a INTEGER`, `idx1 ON t1(lower(a))`, rows inserted as
+  numeric strings; `SELECT b FROM t1 WHERE lower(a)='1234' ORDER BY +b`
+  returns no rows instead of `0 1 2 3`.
+- sqlite3 3.54 returns all four rows. Backfill integrity is already green;
+  the remaining fault is in the read-side expression-index probe or the
+  affinity applied to its key.
+
+Plan:
+
+1. Native RED pin with the exact DML and row set.
+2. Compare Frigolite and sqlite3 query plans, then trace the expression-index
+   probe key encoding and comparator affinity.
+3. Fix the read probe without weakening index use or altering stored keys.
+4. Verify native pin, `indexexpr1`, full gate, harness leaf diff.
+
+### WP1f — Reversed comparison index seek memo (P0)
+
+Evidence:
+
+- `intpkey-2.4.1`: `SELECT rowid,* FROM t1 WHERE 'second'>b` returns rowid
+  order `4,5`; sqlite3 returns index-key order `5,4`.
+- `b<'second'` already returns `5,4`; `EXPLAIN QUERY PLAN` for the reversed
+  form says `SEARCH t1 USING INDEX i1 (b>?)`, proving the planner records the
+  unflipped operator.
+- `internal/execquery/whereref_cache.go:354-390` and `:463-470` record/replay
+  `binop.Operator` while `explain_index.go:919-939` flips it via
+  `binarySeekOperand`; `seekSet` therefore publishes `b\0>` while the seek
+  executor asks for `b\0<`, so the seek is declined.
+
+Plan:
+
+1. Native RED pin for the reversed predicate result order.
+2. Store both raw operator (structural replay check) and normalized seek
+   operator (`binarySeekOperand`) in `whererefSite`; publish the normalized one
+   in `seekSet`.
+3. Verify native pin, `intpkey`, `indexexpr1/2`, `upsert1/4`, `conflict2`, full
+   gate, harness leaf diff.
+
 ### WP2 — Backup exact-arm index count (P0)
 
 Evidence:
@@ -193,15 +306,20 @@ Plan:
 
 1. Plan/handoff (this unit).
 2. WP1 row identity/index maintenance.
-3. WP2 backup.
-4. WP3 page size.
-5. WP4 FTS3.
-6. WP5 shadow guard.
-7. WP6 corrupt image.
-8. WP7 converter artifacts.
-9. WP8 DDL/state.
-10. WP9 planner/QPN residue.
-11. Full verification + restart docs + final handoff.
+3. WP1b WR UPDATE REPLACE self-exclusion.
+4. WP1c WR UPDATE after metadata-only ADD COLUMN.
+5. WP1d mixed plain/expression CREATE INDEX keys.
+6. WP1e expression-index seek affinity.
+7. WP1f reversed comparison index seek memo.
+8. WP2 backup.
+9. WP3 page size.
+10. WP4 FTS3.
+11. WP5 shadow guard.
+12. WP6 corrupt image.
+13. WP7 converter artifacts.
+14. WP8 DDL/state.
+15. WP9 planner/QPN residue.
+16. Full verification + restart docs + final handoff.
 
 ## Verification template
 

@@ -16,8 +16,8 @@ import (
 	"github.com/pijalu/frigolite/internal/parse"
 	"github.com/pijalu/frigolite/internal/schema"
 	"github.com/pijalu/frigolite/internal/sql"
-	"github.com/pijalu/frigolite/internal/util"
 	"github.com/pijalu/frigolite/internal/storage"
+	"github.com/pijalu/frigolite/internal/util"
 )
 
 // --- CREATE INDEX ---
@@ -453,17 +453,22 @@ func (e *DDLExecutor) insertIndexKeyRow(tableCtx *DatabaseContext, tableEntry *s
 }
 
 // indexKeyExprs returns the index key expressions: plain column names or
-// 1-based positions from s.Columns when the parser captured them (plain-column
-// indexes), else the full expression keys from s.Terms (expression indexes).
+// 1-based positions from s.Columns for plain-column indexes, and canonical
+// expression strings from s.Terms otherwise. The parser flattens only simple
+// ColumnRef/StringLit/NumericLit terms into s.Columns, so a mixed key list
+// (b, substr(a,2,3), c) must use all Terms; using the shorter Columns list
+// would backfill only the plain keys and leave the index corrupt.
 func (e *DDLExecutor) indexKeyExprs(s *sql.CreateIndexStmt) []string {
-	keyExprs := make([]string, 0, len(s.Columns))
-	for _, ic := range s.Columns {
-		keyExprs = append(keyExprs, ic.Name)
-	}
-	if len(keyExprs) == 0 && len(s.Terms) > 0 {
+	if len(s.Columns) != len(s.Terms) || len(s.Terms) == 0 {
+		keyExprs := make([]string, 0, len(s.Terms))
 		for _, term := range s.Terms {
 			keyExprs = append(keyExprs, sql.ExprString(term.Expr))
 		}
+		return keyExprs
+	}
+	keyExprs := make([]string, 0, len(s.Columns))
+	for _, ic := range s.Columns {
+		keyExprs = append(keyExprs, ic.Name)
 	}
 	return keyExprs
 }

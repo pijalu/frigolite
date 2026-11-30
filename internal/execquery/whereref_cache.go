@@ -82,6 +82,7 @@ type whererefSite struct {
 	idxName string // resolved planner index token ("" = the site never yields a ref)
 	colName string // column the predicate constrains ("" when none was resolved)
 	op      string // the BinaryOp operator (plain sites; verified on rebuild)
+	seekOp  string // normalized seek operator (flipped for constant-left terms)
 	coll    string // LIKE: the resolved index column collation
 	leftCol bool   // plain: the column operand is the BinaryOp's Left side
 }
@@ -353,7 +354,7 @@ func (e *SelectEngine) whererefFillSeekRefs(sk *whererefSkeleton, refs []indexed
 // per-execution rebuild re-derives values around.
 func (sk *whererefSkeleton) recordBinary(binop *sql.BinaryOp, tableName string, e *SelectEngine, where sql.Expr, refs *[]indexedRef, refSite *[]int32) {
 	siteIdx := int32(len(sk.sites))
-	site := whererefSite{node: binop, op: binop.Operator}
+	site := whererefSite{node: binop, op: binop.Operator, seekOp: binop.Operator}
 	switch {
 	case binop.Operator == "LIKE":
 		site.kind = whererefSiteLike
@@ -375,6 +376,7 @@ func (sk *whererefSkeleton) recordBinary(binop *sql.BinaryOp, tableName string, 
 		if colRef, constVal, constExpr := findColAndConstExpr(binop, e); colRef != nil && (constVal != nil || constExpr != nil) {
 			_, site.leftCol = binop.Left.(*sql.ColumnRef)
 			site.colName = colRef.Name
+			site.seekOp = seekOperatorForRef(binop.Operator, site.leftCol)
 			site.idxName = e.findIndexOnColumn(tableName, colRef.Name, where)
 			if site.idxName != "" {
 				// collectBinaryRef's ref, mirrored field for field (the
@@ -451,6 +453,15 @@ func (e *SelectEngine) whererefSiteRef(site *whererefSite) (ref indexedRef, prod
 	return indexedRef{}, false, false
 }
 
+// seekOperatorForRef normalizes a BinaryOp operator to the index-seek side:
+// a constant on the left flips '>' to '<' (and vice versa).
+func seekOperatorForRef(op string, leftIsCol bool) string {
+	if leftIsCol {
+		return op
+	}
+	return flipComparisonOp(op)
+}
+
 // whererefPlainRef mirrors collectBinaryRef's comparison branch over a
 // recorded plain site.
 func (e *SelectEngine) whererefPlainRef(site *whererefSite, node *sql.BinaryOp) (indexedRef, bool, bool) {
@@ -464,9 +475,10 @@ func (e *SelectEngine) whererefPlainRef(site *whererefSite, node *sql.BinaryOp) 
 		!strings.EqualFold(colRef.Name, site.colName) {
 		return indexedRef{}, false, false
 	}
+	seekOp := seekOperatorForRef(node.Operator, leftIsCol)
 	return indexedRef{
 		indexName: site.idxName, colName: colRef.Name,
-		constant: constVal, constantExpr: constExpr, op: node.Operator,
+		constant: constVal, constantExpr: constExpr, op: seekOp,
 	}, true, true
 }
 
@@ -546,7 +558,7 @@ func (sk *whererefSkeleton) seekSet(token string) map[string]bool {
 	set := map[string]bool{}
 	for _, si := range sk.seekSites {
 		if site := &sk.sites[si]; site.idxName == token {
-			set[indexSeekRefKey(site.colName, site.op)] = true
+			set[indexSeekRefKey(site.colName, site.seekOp)] = true
 		}
 	}
 	sk.seekSets[token] = set
