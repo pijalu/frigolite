@@ -121,6 +121,20 @@ appending.
   accessors), then pass the full gate set; do not salvage piecemeal after a
   failed gate. A stale direct-field grep is not enough — search `field:`
   struct literals too.
+
+- Pooled buffers that hold pointers must be cleared across the FULL backing
+  capacity before `Put`, not just the live length. A zero-length slice still
+  retains stale `*Cell`/`[]byte` slots in its backing array; the
+  `indexLeafWindow` pool clears `all`, `oldPay`, `staging`, and page slices
+  before recycling.
+- Index b-tree interior index cells are REAL entries, not mere copies of a
+  right sibling's first key. A leaf-only walk undercounts the tree (2500
+  inserts → 2471 leaf keys). Use the existing `entryPayloads` full walk for
+  index-entry set assertions.
+- Perfbench and identity drivers are separate Go modules under
+  `benchmarks/perfbench/frigolite/` and `/tmp/.../identity/*`. `go build .`
+  from the wrong workdir silently builds the wrong binary; build from the
+  module dir and check binary size/name before an A/B run.
 - Go gotchas with blast radius: an untyped constant returned as
   `interface{}` boxes as `int`, not `int64` — always `int64(0)` in engine
   helpers returning `interface{}`. `os.SameFile` type-asserts `*os.fileStat`

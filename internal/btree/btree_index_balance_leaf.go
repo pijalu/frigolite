@@ -8,6 +8,8 @@
 package btree
 
 import (
+	"sync"
+
 	"github.com/pijalu/frigolite/internal/pager"
 	"github.com/pijalu/frigolite/internal/storage"
 	"github.com/pijalu/frigolite/internal/util"
@@ -126,6 +128,18 @@ func (t *BTree) commitIndexLeafSplit(w *indexLeafWindow, levels []*indexBalanceC
 	return true, nil, nil
 }
 
+// indexLeafWindowPool recycles the whole leaf-balance scratch window. The
+// window has no identity outside one split: gather rebuilds every field from
+// page bytes, and release clears all pointer-bearing storage before Put.
+var indexLeafWindowPool = sync.Pool{New: func() interface{} { return &indexLeafWindow{} }}
+
+// acquireIndexLeafWindow returns a reset window sized for one split gather.
+func acquireIndexLeafWindow(pageN, cellN, boundaryN int) *indexLeafWindow {
+	w := indexLeafWindowPool.Get().(*indexLeafWindow)
+	w.reset(pageN, cellN, boundaryN)
+	return w
+}
+
 // indexLeafWindow is the index leaf counterpart of the shared gather: sorted
 // entries, their encoded sizes, the old parent dividers (identified by their
 // cell struct pointer), and the pack result.
@@ -152,36 +166,72 @@ type indexLeafWindow struct {
 	needsExtra bool
 }
 
+// prepareIndexLeafGather parses the gathered leaves before any pooled window
+// is acquired. A page-type mismatch bails without owning window buffers.
+func (t *BTree) prepareIndexLeafGather(g *indexBalanceGather) ([]*storage.BTreePage, []int, int, bool, error) {
+	var parsedBuf [3]*storage.BTreePage
+	var coffBuf [3]int
+	var parsed []*storage.BTreePage
+	var cos []int
+	if len(g.pages) <= len(parsedBuf) {
+		parsed = parsedBuf[:len(g.pages)]
+		cos = coffBuf[:len(g.pages)]
+	} else {
+		parsed = make([]*storage.BTreePage, len(g.pages))
+		cos = make([]int, len(g.pages))
+	}
+	cellCap := 1 + len(g.boundaries)
+	for i, lp := range g.pages {
+		lpCo := contentOffset(lp.PageNum)
+		lpPage, err := storage.ParsePage(lp.Data, int(t.pageSize), lpCo)
+		if err != nil {
+			return nil, nil, 0, false, err
+		}
+		if lpPage.PageType != storage.PageTypeLeafIndex {
+			return nil, nil, 0, false, nil
+		}
+		parsed[i] = lpPage
+		cos[i] = lpCo
+		cellCap += int(lpPage.CellCount)
+	}
+	return parsed, cos, cellCap, true, nil
+}
+
+// readIndexLeafSplitCells reads the anchor page with the pending cell and
+// sibling pages without it.
+func (t *BTree) readIndexLeafSplitCells(st *splitStaging, lp *pager.Page, lpPage *storage.BTreePage, lpCo int, pg *pager.Page, page *storage.BTreePage, newCell *storage.Cell, newCellData []byte) ([]splitEntry, error) {
+	if lp.PageNum == pg.PageNum {
+		return t.readCellsForSplit(st, lp, page, lpCo, storage.CellIndexLeaf, newCell, newCellData)
+	}
+	return t.readCellsForSplit(st, lp, lpPage, lpCo, storage.CellIndexLeaf, nil, nil)
+}
+
 // gatherIndexLeafWindow reads every gathered leaf's cells plus the pending
 // cell, appends each parent divider after its left page and sorts the result.
 func (t *BTree) gatherIndexLeafWindow(parentPg *pager.Page, parent *storage.BTreePage, ptrBase int, g *indexBalanceGather, pg *pager.Page, page *storage.BTreePage, newCell *storage.Cell, newCellData []byte) (*indexLeafWindow, bool, error) {
-	w := &indexLeafWindow{
-		parentPg: parentPg, parent: parent, parentCo: contentOffset(parentPg.PageNum),
-		ptrBase: ptrBase, pages: g.pages, outPages: g.pages, gather: g,
-		coff: make([]int, len(g.pages)), cntOld: make([]int, len(g.pages)),
-		used: make([]int, len(g.pages)), oldDiv: make(map[*storage.Cell]bool),
+	parsed, cos, cellCap, ok, err := t.prepareIndexLeafGather(g)
+	if err != nil {
+		return nil, false, err
 	}
+	if !ok {
+		return nil, false, nil
+	}
+	w := acquireIndexLeafWindow(len(g.pages), cellCap, len(g.boundaries))
+	w.parentPg = parentPg
+	w.parent = parent
+	w.parentCo = contentOffset(parentPg.PageNum)
+	w.ptrBase = ptrBase
+	w.pages = g.pages
+	w.outPages = g.pages
+	w.gather = g
+	copy(w.coff, cos)
 	w.outCo = w.coff
 	for i, lp := range g.pages {
-		lpCo := contentOffset(lp.PageNum)
-		w.coff[i] = lpCo
-		lpPage, err := storage.ParsePage(lp.Data, int(t.pageSize), lpCo)
-		if err != nil {
-			w.release()
-			return nil, false, err
-		}
-		if lpPage.PageType != storage.PageTypeLeafIndex {
-			w.release()
-			return nil, false, nil
-		}
+		lpCo := w.coff[i]
+		lpPage := parsed[i]
 		st := acquireSplitStaging()
 		w.staging = append(w.staging, st)
-		var cells []splitEntry
-		if lp.PageNum == pg.PageNum {
-			cells, err = t.readCellsForSplit(st, lp, page, lpCo, storage.CellIndexLeaf, newCell, newCellData)
-		} else {
-			cells, err = t.readCellsForSplit(st, lp, lpPage, lpCo, storage.CellIndexLeaf, nil, nil)
-		}
+		cells, err := t.readIndexLeafSplitCells(st, lp, lpPage, lpCo, pg, page, newCell, newCellData)
 		if err != nil {
 			w.release()
 			return nil, false, err
@@ -240,12 +290,74 @@ func (t *BTree) leafPayloadLen(plen int) int {
 	return n
 }
 
-// release returns the gather's pooled cell buffers.
+// fitIndexWindowLen returns an int buffer of length n, retaining capacity.
+func fitIndexWindowLen(buf []int, n int) []int {
+	if cap(buf) < n {
+		return make([]int, n)
+	}
+	return buf[:n]
+}
+
+// fitIndexWindowCap returns a zero-length buffer with capacity at least n.
+func fitIndexWindowCap[T any](buf []T, n int) []T {
+	if cap(buf) < n {
+		return make([]T, 0, n)
+	}
+	return buf[:0]
+}
+
+// reset prepares a pooled window for one gather. Pointer-bearing storage is
+// cleared on release; the integer buffers only need their lengths restored.
+func (w *indexLeafWindow) reset(pageN, cellN, boundaryN int) {
+	w.parentPg, w.parent, w.gather, w.parentPlan = nil, nil, nil, nil
+	w.parentCo, w.ptrBase = 0, 0
+	w.pages, w.outPages, w.outCo = nil, nil, nil
+	w.coff = fitIndexWindowLen(w.coff, pageN)
+	w.cntOld = fitIndexWindowLen(w.cntOld, pageN)
+	w.used = fitIndexWindowLen(w.used, pageN)
+	w.cntNew = fitIndexWindowCap(w.cntNew, pageN+1)
+	w.all = fitIndexWindowCap(w.all, cellN)
+	w.sizes = fitIndexWindowCap(w.sizes, cellN)
+	w.oldPay = fitIndexWindowCap(w.oldPay, boundaryN)
+	w.staging = fitIndexWindowCap(w.staging, pageN)
+	if w.oldDiv == nil {
+		w.oldDiv = make(map[*storage.Cell]bool, boundaryN)
+	} else {
+		clear(w.oldDiv)
+	}
+	w.bulk, w.needsExtra = false, false
+}
+
+// release returns staging buffers and the window itself to their pools. All
+// pointer-bearing slots are cleared so a parked window retains no page, cell,
+// payload, or cascade reference.
 func (w *indexLeafWindow) release() {
 	for _, st := range w.staging {
-		releaseSplitStaging(st)
+		if st != nil {
+			releaseSplitStaging(st)
+		}
 	}
-	w.staging = nil
+	clear(w.staging[:cap(w.staging)])
+	w.staging = w.staging[:0]
+	clear(w.all[:cap(w.all)])
+	w.all = w.all[:0]
+	w.sizes = w.sizes[:0]
+	w.coff = w.coff[:0]
+	w.cntOld = w.cntOld[:0]
+	w.used = w.used[:0]
+	w.cntNew = w.cntNew[:0]
+	clear(w.oldPay[:cap(w.oldPay)])
+	w.oldPay = w.oldPay[:0]
+	clear(w.oldDiv)
+	clear(w.pages[:cap(w.pages)])
+	w.pages = nil
+	clear(w.outPages[:cap(w.outPages)])
+	w.outPages = nil
+	w.outCo = nil
+	w.parentPg, w.parent, w.gather, w.parentPlan = nil, nil, nil, nil
+	w.parentCo, w.ptrBase = 0, 0
+	w.bulk, w.needsExtra = false, false
+	indexLeafWindowPool.Put(w)
 }
 
 // planIndexLeafWindow computes cntNew and the room-checked parent probe

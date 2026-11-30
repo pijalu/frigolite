@@ -21,6 +21,13 @@ behavior-preserving; general mechanisms only.
   per cell, one `storage.ParsePage` per gathered page. The rest of the
   phase window is GC machinery (spanSet.push, mallocgc).
 
+Baseline allocation profile (2026-11-30, 100k-row phase-isolated insert,
+`MEMPROFILE=1`): `gatherIndexLeafWindow` is 212.47MB flat / 260.62MB cum of
+592.28MB total alloc_space. Line attribution inside it: `w.all` append
+185.14MB, `w.sizes` append 23.21MB, the `indexLeafWindow` struct 2MB, and
+`w.staging` append 140kB. `storage.DecodeCell` is the next independent site
+(148MB) and belongs to divider decode, not this buffer diet.
+
 ## Lever B — split-window buffer diet (this unit)
 
 Extend the existing `acquireSplitStaging` pooling pattern to the whole
@@ -29,6 +36,36 @@ Extend the existing `acquireSplitStaging` pooling pattern to the whole
 cells' known bounds, and reuse across splits. Buffer-only change: every
 split decision (sort, pack, cut keys, page writes) is unchanged, so the
 b-tree layout must stay byte-identical.
+
+### Pre-edit implementation checklist (2026-11-30)
+
+Scope: `internal/btree/btree_index_balance_leaf.go` only for engine code.
+No change to `packIndexBalance`, `newIndexBalanceParentPlan`, the cascade,
+`readCellsForSplit`, or page-write order. Focused pool-hygiene pins, if any,
+belong in the existing btree test package.
+
+1. Parse the gathered leaf pages into small local arrays before acquiring a
+   window; keep the current page order and bail order. A parse or page-type
+   bail happens before window ownership exists.
+2. Acquire `indexLeafWindow` from a package-level `sync.Pool`. Reset every
+   pointer field, truncate int slices to `len(g.pages)`, pre-size `all` and
+   `sizes` to `sum(lpPage.CellCount) + len(g.boundaries) + 1`, pre-size
+   `staging` to `len(g.pages)`, and reuse the `oldDiv` map and `oldPay` buffer.
+3. Keep the existing cell reads, divider decode, append order, sort, size
+   rebuild, `cntOld`/`used`, pack inputs, parent probe, cascade, and page
+   writes byte-for-byte identical. This slice changes buffers, not policy.
+4. `release` returns every staging object, clears pointer-bearing slice
+   backing arrays and the `oldDiv` map before `Put`, and drops page/cell/
+   parent-plan references. Ownership stays: gather bail releases, plan bail
+   releases, `balanceIndexLeafSplit` defers release once after commit.
+5. Rollback: keep the pre-edit diff under `/tmp`; if any byte A/B, family
+   diff, coverage gate, or integrity check fails, restore the pre-edit
+   allocation path as one unit. No partial salvage.
+
+Verification: byte-identical file A/B over int/text/DESC indexes and mixed
+writes; phase-isolated `ONLYPHASE=insert -index` A/B with alternating rounds;
+family failure-name diffs for insert/dml/index/vacuum/integrity; full coverage
+gate; btree, pager, build, vet, staticcheck, and SOLID checks.
 
 Verification:
 1. Byte-identical A/B (the R14 §8 method): identical op script over
@@ -41,6 +78,36 @@ Verification:
 
 Expected: ~5-10% on indexed inserts (the GC share of the window); a
 modest lever — this is the LOW-RISK slice before anything structural.
+
+### Lever B LANDED — verification record (2026-11-30)
+
+- Landed: pooled `indexLeafWindow` with exact-capacity `all`/`sizes` from
+  gathered cell counts plus boundary/pending cells; reused `coff`/`cntOld`/
+  `used`/`cntNew`/`staging`/`oldPay`/`oldDiv`; full pointer-slot clearing before
+  `sync.Pool.Put`. Split policy, pack inputs, cut keys, page writes, staging
+  decode, and cascade behavior are unchanged.
+- Byte identity: 5000-row `t` + 5000-row WITHOUT ROWID `u`, int/text/DESC
+  indexes, 8000 mixed writes, ranged delete, `integrity_check=ok` on both
+  sides; `cmp` exit 0 between base and candidate files.
+- Phase-isolated `ONLYPHASE=insert -index`, 100k rows, alternating reps:
+  base 214,393 / 221,372 / 222,141 ops/s (median 221,372) → candidate
+  220,194 / 238,327 / 235,965 ops/s (median 235,965) = **1.07×**.
+- Paired lanes at 50k rows: indexed-select 1.01×, indexed-update 1.05×,
+  indexed-delete 1.02×, scan 1.02×, group-by/point lanes at noise.
+  Long-window count-star (200k rows × 2000 passes) straddles 1.0; no
+  mechanism in this slice touches the read path.
+- Gate: btree package green including new pool-reset and pooled-split churn
+  pins; build/vet/gofmt/staticcheck/SOLID/root perf pins green; family
+  failure-name sets NEW=0 (one `vacuum-into-500` load flake reproduced with
+  identical focused base/candidate sets); full coverage gate `NEW=0`,
+  `STOCHASTIC=0`, 67.9% vs literal 60%.
+- Residual: candidate insert median 235,965 vs the recorded sqlite3 3.54
+  with-index pace 912k = **3.86×**, still above the plan's 3× decision line.
+  Lever A slice 3 stays NOT resumed: it was attempted twice and reverted for
+  downstream cut-key perturbation and an unresolved unsorted-leaf corruption.
+  Accept the S66 density variance; its full probe set and cross-engine file
+  compatibility pin remain authoritative, and no buffer-only lever should be
+  traded for that risk.
 
 ## Packed-vs-unpacked comparator LANDED (2026-11-30)
 

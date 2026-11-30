@@ -1,14 +1,17 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: none — the pager page-directory slice is COMPLETE.
-> **[portplan/PLAN_2026-11-30_PAGE_DIRECTORY.md](portplan/PLAN_2026-11-30_PAGE_DIRECTORY.md)**
-> (complete map→slice cache index: count-star 2.4× A/B, byte-identical, gate NEW=0);
+> Current mid-unit detail: none — the index-leaf split-window buffer diet is COMPLETE.
+> **[portplan/PLAN_2026-11-30_INDEXED_INSERT.md](portplan/PLAN_2026-11-30_INDEXED_INSERT.md)**
+> (Lever B landed: insert 1.07× A/B, byte-identical, gate NEW=0; residual gap
+> ~3.8×; S66 density variance accepted);
 > current handoff:
-> **[portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md](portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md)**
-> (next: index-leaf split-window buffer diet, Lever B in
-> `portplan/PLAN_2026-11-30_INDEXED_INSERT.md`);
+> **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
+> (next: profile residual insert cost outside split-window buffers; Lever A
+> stays parked);
 > previous handoff:
-> **[portplan/HANDOFF_2026-11-29_INDEX_PERF.md](portplan/HANDOFF_2026-11-29_INDEX_PERF.md)**
+> **[portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md](portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md)**
+> (map→slice cache index: count-star 2.4× A/B, byte-identical, gate NEW=0);
+> then **[portplan/HANDOFF_2026-11-29_INDEX_PERF.md](portplan/HANDOFF_2026-11-29_INDEX_PERF.md)**
 > (freelist-set 1.83×, count parse 1.23×, update probe memo 1.089×,
 > stream-group slice 1 2.14×);
 > then **[portplan/HANDOFF_2026-11-29_COVERAGE_60.md](portplan/HANDOFF_2026-11-29_COVERAGE_60.md)**
