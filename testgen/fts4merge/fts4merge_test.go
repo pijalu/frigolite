@@ -585,9 +585,9 @@ func Test_fts4merge(t *testing.T) {
 				{ // do_test "5.9"
 					L = "1852"
 					_ = L // suppress unused warning
-					_rows4 := db.Query("SELECT docid FROM t1 UNION ALL SELECT docid FROM t1 LIMIT $L")
+					_rows4 := db.Query("SELECT docid FROM t1 UNION ALL SELECT docid FROM t1 LIMIT " + sqlLiteral(L))
 					if _rows4.Error != nil {
-						t.Errorf("query error: %v\n  sql: %s", _rows4.Error, "SELECT docid FROM t1 UNION ALL SELECT docid FROM t1 LIMIT $L")
+						t.Errorf("query error: %v\n  sql: %s", _rows4.Error, "SELECT docid FROM t1 UNION ALL SELECT docid FROM t1 LIMIT " + sqlLiteral(L))
 					}
 					for _, _row4 := range _rows4.Rows {
 					_ = _row4 // suppress unused warning

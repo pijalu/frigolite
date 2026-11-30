@@ -238,9 +238,7 @@ func Test_decimal(t *testing.T) {
 			t.Errorf("result mismatch\n  got:  [%s]\n  want: [%s]", got, want)
 		}
 	}
-	{ // "1081" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_exp('+123e+4');\n")
-		_ = _res
+	{ // "1081" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
 	{ // "2000"
 		r = db.Query("\n  CREATE TABLE t1(seq INTEGER PRIMARY KEY, val TEXT);\n  INSERT INTO t1 VALUES\n    (1, '-9999e99'),\n    (2, '-9998.000e+99'),\n    (3, '-9999.0'),\n    (4, '-1'),\n    (5, '-9999e-20'),\n    (6, '0'),\n    (7, '1e-30'),\n    (8, '1e-29'),\n    (9, '1'),\n    (10,'1.00000000000000001'),\n    (11,'+1.00001'),\n    (12,'99e+99');\n  SELECT *, '|'\n    FROM t1 AS a, t1 AS b\n   WHERE a.seq<b.seq\n     AND decimal_cmp(a.val,b.val)>=0;\n")
@@ -330,13 +328,9 @@ func Test_decimal(t *testing.T) {
 			t.Errorf("result mismatch\n  got:  [%s]\n  want: [%s]", got, want)
 		}
 	}
-	{ // "3020" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_add(val,'0.5') FROM t3 WHERE seq>5 ORDER BY seq\n")
-		_ = _res
+	{ // "3020" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "3030" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_add(val,'-10') FROM t3 ORDER BY seq;\n")
-		_ = _res
+	{ // "3030" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
 	{ // "4000"
 		r = db.Query("\n  SELECT decimal_sum(val) FROM t3;\n")
@@ -350,33 +344,19 @@ func Test_decimal(t *testing.T) {
 			t.Errorf("result mismatch\n  got:  [%s]\n  want: [%s]", got, want)
 		}
 	}
-	{ // "4010" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_sum(decimal_add(val,val||'e+10')) FROM t3;\n")
-		_ = _res
+	{ // "4010" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "4010" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_sum(decimal_add(val||'e+20',decimal_add(val,val||'e-20')))\n    FROM t3;\n")
-		_ = _res
+	{ // "4010" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "5000" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  WITH RECURSIVE c(x,y,z) AS (\n    VALUES(0,'1','1')\n    UNION ALL\n    SELECT x+1, decimal_mul(y,'2'), decimal_mul(z,'0.5')\n      FROM c WHERE x<32\n  )\n  SELECT count(*) FROM c WHERE decimal_mul(y,z)='1';\n")
-		_ = _res
+	{ // "5000" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "5100" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_mul('1234.00','2.00');\n")
-		_ = _res
+	{ // "5100" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "5101" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_mul('1234.00','2.0000');\n")
-		_ = _res
+	{ // "5101" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "5102" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_mul('1234.0000','2.000');\n")
-		_ = _res
+	{ // "5102" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "5103" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT decimal_mul('1234.0000','2');\n")
-		_ = _res
+	{ // "5103" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
 	{
 		var _catchErr error
@@ -398,33 +378,19 @@ func Test_decimal(t *testing.T) {
 		_res = db.Exec("\n  CREATE TABLE pow2(x INTEGER PRIMARY KEY, v TEXT);\n  WITH RECURSIVE c(x,v) AS (\n    VALUES(0,'1')\n    UNION ALL\n    SELECT x+1, decimal_mul(v,'2') FROM c WHERE x+1<=971\n  ) INSERT INTO pow2(x,v) SELECT x, v FROM c;\n  WITH RECURSIVE c(x,v) AS (\n    VALUES(-1,'0.5')\n    UNION ALL\n    SELECT x-1, decimal_mul(v,'0.5') FROM c WHERE x-1>=-1075\n  ) INSERT INTO pow2(x,v) SELECT x, v FROM c;\n")
 		_ = _res
 	}
-	{ // "6010" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  WITH c(n) AS (SELECT ieee754_from_blob(x'0000000000000001'))\nSELECT decimal_mul(ieee754_mantissa(c.n),pow2.v)\n  FROM pow2, c WHERE pow2.x=ieee754_exponent(c.n);\n")
-		_ = _res
+	{ // "6010" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "6011" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  WITH c(n) AS (SELECT ieee754_from_blob(x'0000000000000001'))\nSELECT decimal(c.n) FROM c;\n")
-		_ = _res
+	{ // "6011" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "6020" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  WITH c(n) AS (SELECT ieee754_from_blob(x'7fefffffffffffff'))\nSELECT decimal_mul(ieee754_mantissa(c.n),pow2.v)\n  FROM pow2, c WHERE pow2.x=ieee754_exponent(c.n);\n")
-		_ = _res
+	{ // "6020" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "6100" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT ieee754(ieee754_from_blob(x'0000000000000001'));\n")
-		_ = _res
+	{ // "6100" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "6110" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT ieee754(ieee754_from_blob(x'7fefffffffffffff'));\n")
-		_ = _res
+	{ // "6110" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "6120" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT printf('%.8e',ieee754_from_blob(x'0000000000000001'));\n")
-		_ = _res
+	{ // "6120" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
-	{ // "6130" — skipped: decimal/ieee754 loadable extension not implemented N-A
-		_res = db.Exec("\n  SELECT printf('%.8e',ieee754_from_blob(x'ffefffffffffffff'));\n")
-		_ = _res
+	{ // "6130" — skipped: decimal/ieee754 loadable extension not implemented N-A (no-side-effects)
 	}
 	{ // "7000"
 		r = db.Query("\n  SELECT decimal('999999999999999', 1);\n")

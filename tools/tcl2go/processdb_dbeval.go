@@ -273,6 +273,13 @@ func (tp *transpiler) emitDBEvalCallbackConn(dbConn string, rest []tcl.RawWord) 
 		if !isValidGoIdent(goVar) || goVar == "" {
 			continue
 		}
+		// A result column named "db" must never clobber the preamble
+		// *frigolite.DB handle (the TCL proc param `db` names the main
+		// connection, not a query column). Skip the binding rather than
+		// emitting an invalid string→*DB assignment.
+		if tp.isDBHandleVar(goVar) {
+			continue
+		}
 		// The callback assigns these variables for the duration of the body;
 		// register them as assigned so nested braced SQL containing $col
 		// substitutes them (hasDeclaredDollarVarRef gate).
@@ -315,6 +322,9 @@ func (tp *transpiler) emitDBEvalCallbackConn(dbConn string, rest []tcl.RawWord) 
 		inDBEvalCb:          true,
 		preparedState:       tp.preparedState,
 		varConstValues:      tp.varConstValues,
+		runtimeConnVars:     tp.runtimeConnVars,
+		varRenames:          tp.varRenames,
+		dbConnVars:          tp.dbConnVars,
 	}
 	bodyTP.processCommands(parseCommands(bodyWord.Text))
 	tp.varCount = bodyTP.varCount

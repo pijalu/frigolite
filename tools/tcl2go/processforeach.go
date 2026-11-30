@@ -492,9 +492,14 @@ func (tp *transpiler) emitDBEvalForeach(args []tcl.RawWord, varNames []string) b
 	rowsVar := fmt.Sprintf("_rows%d", tp.varCount)
 	rowVar := fmt.Sprintf("_row%d", tp.varCount)
 	tp.varCount++
-	tp.emitLine("%s := %s.Query(%q)", rowsVar, connExpr, sql)
+	// `sql` comes from a braced TCL word that uplevel re-evaluates, so a
+	// declared `$var` (fts4merge-5.9's `LIMIT $L`) must be substituted as a
+	// SQL literal. A raw %q here left `$L` in the query text and SQLite
+	// reported "datatype mismatch" at LIMIT.
+	sqlExpr := tp.collectBracedSQLExpression(sql)
+	tp.emitLine("%s := %s.Query(%s)", rowsVar, connExpr, sqlExpr)
 	tp.emitLine("if %s.Error != nil {", rowsVar)
-	tp.emitLine("\tt.Errorf(\"query error: %%v\\n  sql: %%s\", %s.Error, %q)", rowsVar, sql)
+	tp.emitLine("\tt.Errorf(\"query error: %%v\\n  sql: %%s\", %s.Error, %s)", rowsVar, sqlExpr)
 	tp.emitLine("}")
 	tp.emitLine("for _, %s := range %s.Rows {", rowVar, rowsVar)
 	tp.emitLine("_ = %s // suppress unused warning", rowVar)

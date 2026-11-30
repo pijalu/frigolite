@@ -89,9 +89,17 @@ func (tp *transpiler) emitConnVarEval(cmdName string, args []tcl.RawWord) bool {
 	if !isValidGoIdent(goVar) {
 		return false
 	}
-	tp.emitDBEvalCallbackConn(
-		fmt.Sprintf("tclConnByName(%s, db, db1, db2, db3, db4, db5, db6, db7, db8, db9)", goVar),
-		args[1:])
+	// An inlined proc parameter that shadows a preamble connection name
+	// (e_dropview's `proc list_all_views {{db db}}`) has no separate Go
+	// string variable: its body's `$db` receiver IS the main *DB handle.
+	// Passing the handle to tclConnByName would be a type error. Forward
+	// handles directly; only runtime NAME variables (foreach db {db db2})
+	// go through the registry.
+	connExpr := fmt.Sprintf("tclConnByName(%s, db, db1, db2, db3, db4, db5, db6, db7, db8, db9)", goVar)
+	if tp.isDBHandleVar(goVar) {
+		connExpr = goVar
+	}
+	tp.emitDBEvalCallbackConn(connExpr, args[1:])
 	return true
 }
 

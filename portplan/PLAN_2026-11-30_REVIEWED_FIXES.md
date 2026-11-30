@@ -347,6 +347,86 @@ Plan:
 3. Verify affected packages; native oracle proof required for each artifact
    classification.
 
+#### WP7 root causes and exact fixes (confirmed 2026-11-30)
+
+All six are converter/template defects. Engine behavior matches the
+sqlite3 3.54 oracle for the affected assertions (json501 escape map,
+like REGEXP). Fixes are in `tools/tcl2go/`; generated packages are
+artifacts only.
+
+1. **e_dropview / e_droptrigger build failure.** Inline proc
+   `list_all_views/list_all_triggers {{db db}}` skips binding the
+   default (`inlineProcDefaultAssign`, processproc.go:753) to avoid
+   clobbering the `*frigolite.DB` handle. The body's `$db eval` then
+   emits `tclConnByName(db, ...)` (processcommand.go:81-95) passing the
+   handle as a name string; the db-eval column binder also emits
+   `case "db": db = tclStr(...)` (processdb_dbeval.go:271-285),
+   assigning a string to the handle. Fix: treat such a receiver as the
+   preamble handle directly via `isDBHandleVar` (inlined calls are zero-arg,
+   so the default is always the main connection), skip DB-handle names in
+   the db-eval column binder, and propagate `varRenames`/`runtimeConnVars`/
+   `dbConnVars` into the row-callback child transpiler. Files:
+   `processcommand.go`, `processdb_dbeval.go`, `transpiler.go`.
+
+2. **corrupt `expr` command substitution.**
+   `[expr [execsql {PRAGMA schema_version}] + 1]` reaches `cmdExprEval`
+   with the nested command still literal; the fallback emits
+   `tclExpr("[execsql ...] + 1")`. Fix: before the arithmetic fallback,
+   detect balanced `[cmd ...]` inside the expr, resolve each via
+   `tp.cmdExpr`, and build a Go concatenation wrapped in
+   `tclExpr(...)`. Files: `cmdexpr.go`, `processset_part2.go` (the
+   `set VAR [expr ...]` path has its own expression evaluator).
+
+3. **fts4merge `LIMIT $L`.** `foreach docid [execsql { ... LIMIT $L }]`
+   is transpiled via `dbEvalForeachSource` and emits `db.Query(%q)`
+   with raw SQL text (processforeach.go:495), so `$L` stays literal.
+   Fix: render the SQL via `tp.collectBracedSQLExpression(sql)`, which
+   substitutes declared `$var` as SQL literals (`sqlLiteral(L)`). Also
+   use the rendered expression in the error-format string.
+   File: `processforeach.go`.
+
+4. **like REGEXP UDF.** `db function regexp -argcount 2 test_regexp`
+   falls through to the nil stub in `emitDBVarFunc`
+   (processdb_part2.go:82-112). Oracle: `x REGEXP '^abc'` returns
+   `abc abcd`. Fix: in `emitDBFuncPrologue`, detect a proc body whose
+   single command is `[regexp $a $b]` (proc `test_regexp`) and emit a
+   real closure: convert TCL `\y` word boundary to Go `\b`, call
+   `regexp.MatchString`, return `int64(1|0)`. Add runtime helper
+   `tclRegexpMatch` in `helpers_template_part2*.go`. Files:
+   `processdb_func.go`, `helpers_template_part2*.go`.
+
+5. **json501 dropped `switch`.** `switch $c {...}` is registered as
+   no-op infra comment (tclcommandtable.go:327), so `set e ...` is
+   lost and `want` uses an unbound `e`. Oracle output matches the
+   TCL escape map. Fix: add `processSwitch` for the braced
+   pattern/body form where every body is a simple `set VAR VALUE`
+   command; emit a Go `switch` over the tested Go variable, recursing
+   into each body via `processCommands` on a child transpiler; keep
+   the infra-comment fallback for all other switch shapes. Register in
+   `tclcommandtable.go`. Files: new `processswitch.go`,
+   `tclcommandtable.go`.
+
+6. **fpconv1 30m timeout.** Skipped decimal/ieee754 stress tests still
+   execute their 500k/1m-row SQL: `emitSkippedTestSideEffects`
+   (flow.go:461-493) runs side effects unless the reason has
+   `(no-side-effects)`. Those tests are pure SELECTs. Fix: in
+   `unsupportedSQL` (flow.go:524-533), append `(no-side-effects)` to
+   the decimal/ieee754 reason when the SQL has no DDL/DML keywords, and
+   honor that marker in `emitSkippedExec`. Files: `flow.go`, `dosql.go`.
+   No generated SQL assertions are weakened — the tests are already marked
+   N-A for a missing loadable extension.
+
+Verification order:
+- Edit converter, `go build ./tools/tcl2go/`.
+- Regenerate all into a fresh `/tmp` dir (`go run ./tools/tcl2go/
+  -outdir /tmp/gen`), diff the six affected packages, install only
+  matching files.
+- `go test -tags testgen ./testgen/<pkg>/ -count=1 -timeout 30m` for all
+  six; compare failure leaf sets before/after.
+- `go test ./... -count=1` and SOLID after converter edits.
+- No harness change expected (engine untouched); confirm with split
+  shards at final gate.
+
 ### WP8 — DDL/state packages (P2)
 
 Packages: `altercol`, `altertab3`, `schema`, `schema2`, `journal2`, `jrnlmode`.

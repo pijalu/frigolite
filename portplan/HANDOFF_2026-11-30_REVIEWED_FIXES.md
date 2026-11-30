@@ -145,11 +145,38 @@
   `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; combined leaves
   at `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-wp5-combined.3HVs6u`.
 
+## WP7 state (2026-11-30, implemented)
+
+- All six converter artifacts fixed in `tools/tcl2go/`; no engine code changed.
+- e_dropview/e_droptrigger: inlined `{{db db}}` proc bodies resolve `$db` to
+  the preamble `*DB` handle through `isDBHandleVar`; db-eval column binding
+  no longer assigns a string to that handle. Rename maps now propagate into
+  the callback body transpiler.
+- corrupt: nested `[execsql ...]` inside `[expr ...]` resolves to
+  `tclExecSQL` via `cmdExprResolveNested`, restricted to execsql/execsql2 so
+  unrelated `[permutation]`, `[llength ...]`, `[db eval ...]` forms keep their
+  dedicated handlers.
+- fts4merge: foreach-execsql SQL renders through `collectBracedSQLExpression`,
+  substituting `LIMIT $L` as a SQL literal.
+- like: `db function regexp test_regexp` emits a real UDF using the existing
+  `tclRegexpMatch` helper (now translating TCL `\y` to RE2 `\b`).
+- json501: simple assignment-only `switch` transpiles to a Go switch, so the
+  per-character escape map `e` is defined.
+- fpconv1/decimal/ieee754: pure-SELECT skipped tests carry
+  `(no-side-effects)`; `emitSkippedExec` emits no SQL for them. fpconv1 runs
+  in 0.135s instead of timing out.
+- Regenerated into `/tmp` and diffed before install; eight packages installed
+  (`e_droptrigger`, `e_dropview`, `corrupt`, `like`, `json501`, `fts4merge`,
+  `fpconv1`, `decimal`). All eight targeted `go test -tags testgen` green.
+- `FRIGOLITE_TEST=__none__ go test ./...` and `go test -run TestSOLID_ ./...`
+  green. Quality gate: staticcheck/gocyclo green; gocognit emitted only the
+  known unresolved-recursion note. No harness run needed (engine untouched;
+  WP5 `NEW=0 GONE=20` still applies).
+
 ## Restart point
 
-1. WP5 is committed as its own defensive/DDL unit; resume at `t8`.
-2. Start converter/harness artifacts, then DDL/state and planner packages in
-   plan order.
+1. WP7 is the next coherent unit to commit; resume at `t9` (WP8 DDL/state).
+2. Continue with planner/QPN residue in plan order.
 
 ## Decisions
 

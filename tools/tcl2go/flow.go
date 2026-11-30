@@ -528,7 +528,14 @@ func unsupportedSQL(sql string) string {
 	upper := strings.ToUpper(sql)
 	for _, fn := range []string{"dtostr", "decimal_sub", "decimal_exp", "decimal_mul", "decimal_add", "ieee754_from_int", "ieee754_to_int", "ieee754_from_blob", "ieee754_to_blob", "ieee754_mantissa", "ieee754_exponent", "ieee754_inc"} {
 		if fnCallIn(upper, strings.ToUpper(fn)) {
-			return "decimal/ieee754 loadable extension not implemented N-A"
+			reason := "decimal/ieee754 loadable extension not implemented N-A"
+			// fpconv1's stress SELECTs span 500k/1m generated rows. They
+			// have no DDL/DML side effects, so running them under the
+			// skip block only burns minutes. Suppress the SQL entirely.
+			if !sqlHasSideEffects(sql) {
+				reason += " (no-side-effects)"
+			}
+			return reason
 		}
 	}
 	// misc8-2.1: eval(printf('DELETE FROM t2 WHERE c=%d AND %d>5', a+c, a+c))
@@ -544,6 +551,22 @@ func unsupportedSQL(sql string) string {
 		return "delete-during-join-iteration requires streaming join (materialized-join gap)"
 	}
 	return ""
+}
+
+// sqlHasSideEffects reports whether a (comment-stripped) SQL batch changes
+// database state. Used to decide whether a skipped test's SQL must still run
+// to preserve schema side effects for later tests.
+func sqlHasSideEffects(sql string) bool {
+	u := strings.ToUpper(sql)
+	for _, kw := range []string{
+		"CREATE ", "INSERT ", "UPDATE ", "DELETE ", "DROP ", "ALTER ",
+		"REPLACE ", "VACUUM", "ANALYZE ", "BEGIN", "COMMIT", "ROLLBACK",
+	} {
+		if strings.Contains(u, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // fnCallIn reports whether sqlUpper (uppercased SQL) contains a bare

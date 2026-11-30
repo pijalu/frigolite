@@ -324,7 +324,7 @@ func buildTclCommandHandlers() map[string]tclCmdHandler {
 		"uses":              func(tp *transpiler, args []tcl.RawWord) { tp.processInfraComment("uses", args) },
 		"xferopt":           func(tp *transpiler, args []tcl.RawWord) { tp.processInfraComment("xferopt", args) },
 		"xfer":              func(tp *transpiler, args []tcl.RawWord) { tp.processInfraComment("xfer", args) },
-		"switch":            func(tp *transpiler, args []tcl.RawWord) { tp.processInfraComment("switch", args) },
+		"switch":            (*transpiler).processSwitch,
 		"do_sp_test":        func(tp *transpiler, args []tcl.RawWord) { tp.processInfraComment("do_sp_test", args) },
 		"do_select_test":    func(tp *transpiler, args []tcl.RawWord) { tp.processInfraComment("do_select_test", args) },
 		"record":            func(tp *transpiler, args []tcl.RawWord) { tp.processInfraComment("record", args) },

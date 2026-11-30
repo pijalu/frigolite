@@ -803,7 +803,31 @@ func Test_json501(t *testing.T) {
 				t.Errorf("result mismatch\n  got:  [%s]\n  want: [%s]", got, want)
 			}
 		}
-		// switch $c {\n    8   {set e "\\b"}\n    9   {set e "\\t"}\n  ...} (test infra, not transpiled)
+		switch c {
+			case "8":
+				vtab.TclVarSet("e", "", "\\b")
+				e = "\\b"
+				_ = e // suppress unused warning
+			case "9":
+				vtab.TclVarSet("e", "", "\\t")
+				e = "\\t"
+				_ = e // suppress unused warning
+			case "10":
+				vtab.TclVarSet("e", "", "\\n")
+				e = "\\n"
+				_ = e // suppress unused warning
+			case "12":
+				vtab.TclVarSet("e", "", "\\f")
+				e = "\\f"
+				_ = e // suppress unused warning
+			case "13":
+				vtab.TclVarSet("e", "", "\\r")
+				e = "\\r"
+				_ = e // suppress unused warning
+			default:
+				e = tclFormat("\\u00%02x", c)
+				_ = e // suppress unused warning
+		}
 		{ // "14." + c + ".3"
 			r = db.Query("\n    SELECT json('{label:\"abc' || char(" + sqlLiteral(c) + ") || 'xyz\"}');\n  ")
 			if r.Error != nil {

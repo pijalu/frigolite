@@ -189,6 +189,20 @@ func resetPreparedState() { activePreparedState = nil }
 // assigned) must not be rewritten into sqlLiteral() substitutions.
 var activeAssignedVars []string
 
+// isDBHandleVar reports whether goVar names a Go *frigolite.DB connection
+// variable rather than a TCL connection-NAME string. Proc parameters that
+// shadow a preamble connection (e_dropview's `{{db db}}`) have no separate
+// Go string, so `$db` must resolve to the handle itself.
+func (tp *transpiler) isDBHandleVar(goVar string) bool {
+	if goVar == "" {
+		return false
+	}
+	if goVar == tp.dbVar || isPreDeclaredDB(goVar) {
+		return true
+	}
+	return tp.dbConnVars != nil && tp.dbConnVars[goVar]
+}
+
 // isAssignedTCLVar reports whether gv is a variable with an assignment site.
 func isAssignedTCLVar(gv string) bool {
 	for _, v := range activeAssignedVars {

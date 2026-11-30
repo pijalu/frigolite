@@ -1,14 +1,14 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: reviewed-fix backlog active — WP1–WP5 complete;
-> next: WP6 corrupt-image detection / WP7 converter artifacts.
+> Current mid-unit detail: reviewed-fix backlog active — WP1–WP5 and WP7
+> complete; next: WP6 corrupt-image detection / WP8 DDL/state packages.
 > Fresh status review: testgen 1033 pass / 40 fail / 290 skip, no flips.
 > Sharded JSON gate after WP5 `current=1008 baseline=1028 NEW=0 GONE=20`.
 > **[portplan/PLAN_2026-11-30_REVIEWED_FIXES.md](portplan/PLAN_2026-11-30_REVIEWED_FIXES.md)**
 > (reviewed P0/P1/P2 fix order, per-unit plans and verification);
 > current handoff:
 > **[portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md](portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md)**
-> (next: corrupt image / converter and planner residue);
+> (WP7 converter artifacts fixed; next: DDL/state and planner residue);
 > previous handoff:
 > **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
 > (index-leaf split-window buffer diet: insert 1.07× A/B, byte-identical,

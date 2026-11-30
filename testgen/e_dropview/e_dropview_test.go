@@ -179,12 +179,12 @@ func Test_e_dropview(t *testing.T) {
 	{ // do_test "3.1.3"
 		res = ""
 		_ = res // suppress unused warning
-		_dbevalRows0 := tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).Query(" PRAGMA database_list ")
+		_dbevalRows0 := db.Query(" PRAGMA database_list ")
 		var _dbevalRb1 bool
 		var _dbevalErr2 error
 		var _dbevalInt3 bool
 		if _dbevalRows0.Error != nil { _dbevalErr2 = _dbevalRows0.Error }
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).BeginActiveStatement()
+		db.BeginActiveStatement()
 		for _ri := 0; _ri < len(_dbevalRows0.Rows) && _dbevalErr2 == nil; _ri++ {
 			for _ci := 0; _ci < len(_dbevalRows0.Columns); _ci++ {
 				switch _dbevalRows0.Columns[_ci] {
@@ -192,8 +192,6 @@ func Test_e_dropview(t *testing.T) {
 						name = tclStr(_dbevalRows0.Rows[_ri][_ci])
 					case "tbl":
 						tbl = tclStr(_dbevalRows0.Rows[_ri][_ci])
-					case "db":
-						db = tclStr(_dbevalRows0.Rows[_ri][_ci])
 					case "sql":
 						sql = tclStr(_dbevalRows0.Rows[_ri][_ci])
 				}
@@ -211,9 +209,9 @@ func Test_e_dropview(t *testing.T) {
 			_ = sql // suppress unused warning
 			res = tclListAppend(res, "*", "$db eval $sql")
 			if _dbevalRb1 { _dbevalErr2 = errors.New("abort due to ROLLBACK") }
-			if _dbevalInt3 { _dbevalErr2 = errors.New("interrupted"); tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).ClearInterrupt() }
+			if _dbevalInt3 { _dbevalErr2 = errors.New("interrupted"); db.ClearInterrupt() }
 		}
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).EndActiveStatement()
+		db.EndActiveStatement()
 		if _dbevalErr2 != nil {
 			t.Errorf("db eval callback error: %v", _dbevalErr2)
 		}
@@ -248,12 +246,12 @@ func Test_e_dropview(t *testing.T) {
 	{ // do_test "3.2.3"
 		res = ""
 		_ = res // suppress unused warning
-		_dbevalRows4 := tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).Query(" PRAGMA database_list ")
+		_dbevalRows4 := db.Query(" PRAGMA database_list ")
 		var _dbevalRb5 bool
 		var _dbevalErr6 error
 		var _dbevalInt7 bool
 		if _dbevalRows4.Error != nil { _dbevalErr6 = _dbevalRows4.Error }
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).BeginActiveStatement()
+		db.BeginActiveStatement()
 		for _ri := 0; _ri < len(_dbevalRows4.Rows) && _dbevalErr6 == nil; _ri++ {
 			for _ci := 0; _ci < len(_dbevalRows4.Columns); _ci++ {
 				switch _dbevalRows4.Columns[_ci] {
@@ -261,8 +259,6 @@ func Test_e_dropview(t *testing.T) {
 						name = tclStr(_dbevalRows4.Rows[_ri][_ci])
 					case "tbl":
 						tbl = tclStr(_dbevalRows4.Rows[_ri][_ci])
-					case "db":
-						db = tclStr(_dbevalRows4.Rows[_ri][_ci])
 					case "sql":
 						sql = tclStr(_dbevalRows4.Rows[_ri][_ci])
 				}
@@ -280,9 +276,9 @@ func Test_e_dropview(t *testing.T) {
 			_ = sql // suppress unused warning
 			res = tclListAppend(res, "*", "$db eval $sql")
 			if _dbevalRb5 { _dbevalErr6 = errors.New("abort due to ROLLBACK") }
-			if _dbevalInt7 { _dbevalErr6 = errors.New("interrupted"); tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).ClearInterrupt() }
+			if _dbevalInt7 { _dbevalErr6 = errors.New("interrupted"); db.ClearInterrupt() }
 		}
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).EndActiveStatement()
+		db.EndActiveStatement()
 		if _dbevalErr6 != nil {
 			t.Errorf("db eval callback error: %v", _dbevalErr6)
 		}
@@ -317,12 +313,12 @@ func Test_e_dropview(t *testing.T) {
 	{ // do_test "3.3.3"
 		res = ""
 		_ = res // suppress unused warning
-		_dbevalRows8 := tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).Query(" PRAGMA database_list ")
+		_dbevalRows8 := db.Query(" PRAGMA database_list ")
 		var _dbevalRb9 bool
 		var _dbevalErr10 error
 		var _dbevalInt11 bool
 		if _dbevalRows8.Error != nil { _dbevalErr10 = _dbevalRows8.Error }
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).BeginActiveStatement()
+		db.BeginActiveStatement()
 		for _ri := 0; _ri < len(_dbevalRows8.Rows) && _dbevalErr10 == nil; _ri++ {
 			for _ci := 0; _ci < len(_dbevalRows8.Columns); _ci++ {
 				switch _dbevalRows8.Columns[_ci] {
@@ -330,8 +326,6 @@ func Test_e_dropview(t *testing.T) {
 						name = tclStr(_dbevalRows8.Rows[_ri][_ci])
 					case "tbl":
 						tbl = tclStr(_dbevalRows8.Rows[_ri][_ci])
-					case "db":
-						db = tclStr(_dbevalRows8.Rows[_ri][_ci])
 					case "sql":
 						sql = tclStr(_dbevalRows8.Rows[_ri][_ci])
 				}
@@ -349,9 +343,9 @@ func Test_e_dropview(t *testing.T) {
 			_ = sql // suppress unused warning
 			res = tclListAppend(res, "*", "$db eval $sql")
 			if _dbevalRb9 { _dbevalErr10 = errors.New("abort due to ROLLBACK") }
-			if _dbevalInt11 { _dbevalErr10 = errors.New("interrupted"); tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).ClearInterrupt() }
+			if _dbevalInt11 { _dbevalErr10 = errors.New("interrupted"); db.ClearInterrupt() }
 		}
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).EndActiveStatement()
+		db.EndActiveStatement()
 		if _dbevalErr10 != nil {
 			t.Errorf("db eval callback error: %v", _dbevalErr10)
 		}
@@ -386,12 +380,12 @@ func Test_e_dropview(t *testing.T) {
 	{ // do_test "3.4.3"
 		res = ""
 		_ = res // suppress unused warning
-		_dbevalRows12 := tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).Query(" PRAGMA database_list ")
+		_dbevalRows12 := db.Query(" PRAGMA database_list ")
 		var _dbevalRb13 bool
 		var _dbevalErr14 error
 		var _dbevalInt15 bool
 		if _dbevalRows12.Error != nil { _dbevalErr14 = _dbevalRows12.Error }
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).BeginActiveStatement()
+		db.BeginActiveStatement()
 		for _ri := 0; _ri < len(_dbevalRows12.Rows) && _dbevalErr14 == nil; _ri++ {
 			for _ci := 0; _ci < len(_dbevalRows12.Columns); _ci++ {
 				switch _dbevalRows12.Columns[_ci] {
@@ -399,8 +393,6 @@ func Test_e_dropview(t *testing.T) {
 						name = tclStr(_dbevalRows12.Rows[_ri][_ci])
 					case "tbl":
 						tbl = tclStr(_dbevalRows12.Rows[_ri][_ci])
-					case "db":
-						db = tclStr(_dbevalRows12.Rows[_ri][_ci])
 					case "sql":
 						sql = tclStr(_dbevalRows12.Rows[_ri][_ci])
 				}
@@ -418,9 +410,9 @@ func Test_e_dropview(t *testing.T) {
 			_ = sql // suppress unused warning
 			res = tclListAppend(res, "*", "$db eval $sql")
 			if _dbevalRb13 { _dbevalErr14 = errors.New("abort due to ROLLBACK") }
-			if _dbevalInt15 { _dbevalErr14 = errors.New("interrupted"); tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).ClearInterrupt() }
+			if _dbevalInt15 { _dbevalErr14 = errors.New("interrupted"); db.ClearInterrupt() }
 		}
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).EndActiveStatement()
+		db.EndActiveStatement()
 		if _dbevalErr14 != nil {
 			t.Errorf("db eval callback error: %v", _dbevalErr14)
 		}
@@ -455,12 +447,12 @@ func Test_e_dropview(t *testing.T) {
 	{ // do_test "3.5.3"
 		res = ""
 		_ = res // suppress unused warning
-		_dbevalRows16 := tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).Query(" PRAGMA database_list ")
+		_dbevalRows16 := db.Query(" PRAGMA database_list ")
 		var _dbevalRb17 bool
 		var _dbevalErr18 error
 		var _dbevalInt19 bool
 		if _dbevalRows16.Error != nil { _dbevalErr18 = _dbevalRows16.Error }
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).BeginActiveStatement()
+		db.BeginActiveStatement()
 		for _ri := 0; _ri < len(_dbevalRows16.Rows) && _dbevalErr18 == nil; _ri++ {
 			for _ci := 0; _ci < len(_dbevalRows16.Columns); _ci++ {
 				switch _dbevalRows16.Columns[_ci] {
@@ -468,8 +460,6 @@ func Test_e_dropview(t *testing.T) {
 						name = tclStr(_dbevalRows16.Rows[_ri][_ci])
 					case "tbl":
 						tbl = tclStr(_dbevalRows16.Rows[_ri][_ci])
-					case "db":
-						db = tclStr(_dbevalRows16.Rows[_ri][_ci])
 					case "sql":
 						sql = tclStr(_dbevalRows16.Rows[_ri][_ci])
 				}
@@ -487,9 +477,9 @@ func Test_e_dropview(t *testing.T) {
 			_ = sql // suppress unused warning
 			res = tclListAppend(res, "*", "$db eval $sql")
 			if _dbevalRb17 { _dbevalErr18 = errors.New("abort due to ROLLBACK") }
-			if _dbevalInt19 { _dbevalErr18 = errors.New("interrupted"); tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).ClearInterrupt() }
+			if _dbevalInt19 { _dbevalErr18 = errors.New("interrupted"); db.ClearInterrupt() }
 		}
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).EndActiveStatement()
+		db.EndActiveStatement()
 		if _dbevalErr18 != nil {
 			t.Errorf("db eval callback error: %v", _dbevalErr18)
 		}
@@ -524,12 +514,12 @@ func Test_e_dropview(t *testing.T) {
 	{ // do_test "3.6.3"
 		res = ""
 		_ = res // suppress unused warning
-		_dbevalRows20 := tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).Query(" PRAGMA database_list ")
+		_dbevalRows20 := db.Query(" PRAGMA database_list ")
 		var _dbevalRb21 bool
 		var _dbevalErr22 error
 		var _dbevalInt23 bool
 		if _dbevalRows20.Error != nil { _dbevalErr22 = _dbevalRows20.Error }
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).BeginActiveStatement()
+		db.BeginActiveStatement()
 		for _ri := 0; _ri < len(_dbevalRows20.Rows) && _dbevalErr22 == nil; _ri++ {
 			for _ci := 0; _ci < len(_dbevalRows20.Columns); _ci++ {
 				switch _dbevalRows20.Columns[_ci] {
@@ -537,8 +527,6 @@ func Test_e_dropview(t *testing.T) {
 						name = tclStr(_dbevalRows20.Rows[_ri][_ci])
 					case "tbl":
 						tbl = tclStr(_dbevalRows20.Rows[_ri][_ci])
-					case "db":
-						db = tclStr(_dbevalRows20.Rows[_ri][_ci])
 					case "sql":
 						sql = tclStr(_dbevalRows20.Rows[_ri][_ci])
 				}
@@ -556,9 +544,9 @@ func Test_e_dropview(t *testing.T) {
 			_ = sql // suppress unused warning
 			res = tclListAppend(res, "*", "$db eval $sql")
 			if _dbevalRb21 { _dbevalErr22 = errors.New("abort due to ROLLBACK") }
-			if _dbevalInt23 { _dbevalErr22 = errors.New("interrupted"); tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).ClearInterrupt() }
+			if _dbevalInt23 { _dbevalErr22 = errors.New("interrupted"); db.ClearInterrupt() }
 		}
-		tclConnByName(db, db, db1, db2, db3, db4, db5, db6, db7, db8, db9).EndActiveStatement()
+		db.EndActiveStatement()
 		if _dbevalErr22 != nil {
 			t.Errorf("db eval callback error: %v", _dbevalErr22)
 		}

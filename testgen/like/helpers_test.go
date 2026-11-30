@@ -1162,6 +1162,9 @@ func hasTopLevelSpace(t string) bool {
 // an unanchored ARE match returning "1" or "0" (misc3-6.11 capability
 // probes; the corpus patterns are plain regexps that compile under RE2).
 func tclRegexpMatch(pattern, s string) string {
+	// TCL's \y is a word boundary; RE2 spells it \b. like.test uses both
+	// this UDF and QPN regexps with \y.
+	pattern = strings.ReplaceAll(pattern, "\\y", "\\b")
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return "0"

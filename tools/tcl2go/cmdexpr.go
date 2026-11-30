@@ -244,6 +244,14 @@ func (tp *transpiler) cmdExprEval(cmdName, cmdText string, args []string) string
 	if res, err := tcl.EvalExpr(exprStr, nil, nil); err == nil {
 		return fmt.Sprintf("%q", res)
 	}
+	// Nested command substitutions, e.g. corrupt-3.2's
+	// `[expr [execsql {PRAGMA schema_version}] + 1]`. tcl.EvalExpr above
+	// cannot see through the brackets, so resolve each inner command with
+	// the normal cmdExpr dispatcher and build a runtime tclExpr over the
+	// concatenated string fragments.
+	if nested := tp.cmdExprResolveNested(exprStr); nested != "" {
+		return nested
+	}
 	// `$a eq $b` / `$a ne $b` — emit a native Go string comparison so huge
 	// runtime values (rtree2.test dump comparisons) don't pass through the
 	// token-wise runtime evaluator.
@@ -274,6 +282,74 @@ func (tp *transpiler) cmdExprEval(cmdName, cmdText string, args []string) string
 		parts = append(parts, fmt.Sprintf("%q: %s", name, tp.exprVarValue(name)))
 	}
 	return fmt.Sprintf("tclExprWith(%q, map[string]string{%s})", exprGo, strings.Join(parts, ", "))
+}
+
+// cmdExprResolveNested resolves [cmd ...] command substitutions embedded in
+// a TCL expression into a single Go string expression wrapped by tclExpr.
+// Returns "" when the expression contains no bracketed command. Braced words
+// inside a command (e.g. [execsql {PRAGMA schema_version}]) are kept intact.
+func (tp *transpiler) cmdExprResolveNested(exprStr string) string {
+	var parts []string
+	litStart, i, found := 0, 0, false
+	for i < len(exprStr) {
+		if exprStr[i] != '[' {
+			i++
+			continue
+		}
+		end := indexMatchingBracket(exprStr, i)
+		if end < 0 {
+			return ""
+		}
+		inner := strings.TrimSpace(exprStr[i+1 : end])
+		fields := strings.Fields(inner)
+		// Only execsql-style command substitutions are resolved here.
+		// Other commands inside expr ([permutation], [llength $OPS],
+		// [db eval ...] with its dedicated eq-empty handler) must keep
+		// their previous transpilation.
+		if len(fields) == 0 || (fields[0] != "execsql" && fields[0] != "execsql2") {
+			return ""
+		}
+		if litStart < i {
+			parts = append(parts, strconv.Quote(exprStr[litStart:i]))
+		}
+		parts = append(parts, tp.cmdExpr(inner))
+		found = true
+		i, litStart = end+1, end+1
+	}
+	if !found {
+		return ""
+	}
+	if litStart < len(exprStr) {
+		parts = append(parts, strconv.Quote(exprStr[litStart:]))
+	}
+	return fmt.Sprintf("tclExpr(%s)", strings.Join(parts, " + "))
+}
+
+// indexMatchingBracket returns the index of the ] matching the [ at start,
+// or -1 when unbalanced. Braced words are skipped so a ] inside {SQL} is
+// literal TCL text rather than a command terminator.
+func indexMatchingBracket(s string, start int) int {
+	depth := 0
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			// A braced word is literal TCL text: skip it wholesale so a
+			// ']' inside {SQL} is not a command terminator.
+			j := indexMatchingBrace(s[i:])
+			if j < 0 {
+				return -1
+			}
+			i += j
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // cmdExprStrftime handles `[strftime FORMAT UNIXTIMESTAMP]` (test1.c

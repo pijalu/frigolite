@@ -273,7 +273,12 @@ func Test_like(t *testing.T) {
 	}
 	{ // do_test "like-2.1"
 		// proc definition (not transpiled)
-		db.RegisterFunction("regexp", func(args []interface{}) (interface{}, error) { return nil, nil }, 0, -1)
+		// db function regexp test_regexp (TCL regexp UDF: pattern against text)
+		db.RegisterFunction("regexp", func(args []interface{}) (interface{}, error) {
+			if len(args) < 2 || args[0] == nil || args[1] == nil { return int64(0), nil }
+			if tclRegexpMatch(function.ValueText(args[0]), function.ValueText(args[1])) == "1" { return int64(1), nil }
+			return int64(0), nil
+		}, 2, 2)
 		r = db.Query("\n    SELECT x FROM t1 WHERE x REGEXP 'abc' ORDER BY 1;\n  ")
 		if r.Error != nil {
 			t.Errorf("query error: %v\n  sql: %s", r.Error, "\n    SELECT x FROM t1 WHERE x REGEXP 'abc' ORDER BY 1;\n  ")

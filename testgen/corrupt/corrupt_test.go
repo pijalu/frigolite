@@ -263,7 +263,7 @@ func Test_corrupt(t *testing.T) {
 		_ = t1_r // suppress unused warning
 		t1i1_r = tclExecSQL(db, "SELECT rootpage FROM sqlite_master WHERE name = 't1'")
 		_ = t1i1_r // suppress unused warning
-		cookie = tclExpr("[execsql {PRAGMA schema_version}] + 1")
+		cookie = tclExpr(tclExecSQL(db, "PRAGMA schema_version") + " + 1")
 		_ = cookie // suppress unused warning
 		db.SetDefensive(false)
 		r = db.Query("\n    PRAGMA writable_schema = 1;\n    UPDATE sqlite_master SET rootpage = " + t1_r + " WHERE name = 't1';\n    UPDATE sqlite_master SET rootpage = " + t1i1_r + " WHERE name = 't1i1';\n    PRAGMA writable_schema = 0;\n    PRAGMA schema_version = " + cookie + ";\n  ")

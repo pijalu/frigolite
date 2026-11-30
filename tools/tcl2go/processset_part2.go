@@ -447,6 +447,13 @@ func (tp *transpiler) setExprValue(goName, cmdText string) bool {
 // runtime (with live $var values), handling the db-eval-eq-empty form and the
 // generic tclExprWith fallback.
 func (tp *transpiler) runtimeExprValue(exprStr string) string {
+	// Nested command substitutions, e.g. corrupt-3.2's
+	// `[expr [execsql {PRAGMA schema_version}] + 1]`. Resolve each inner
+	// command before the generic runtime arithmetic evaluator sees the
+	// literal brackets.
+	if nested := tp.cmdExprResolveNested(exprStr); nested != "" {
+		return nested
+	}
 	// `$a eq $b` / `$a ne $b` — native Go string comparison; avoids the
 	// token-wise runtime evaluator on multi-word values (rtree2 dumps).
 	if m := eqNeExpr.FindStringSubmatch(exprStr); m != nil {

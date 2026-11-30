@@ -166,6 +166,14 @@ func (tp *transpiler) concatArrayExpected(rawText string) (string, bool) {
 // emitSkippedExec emits a no-assertion exec for SQL the engine cannot verify
 // (e.g. window functions), running it for side effects only.
 func (tp *transpiler) emitSkippedExec(nameExpr, dbConn string, args []tcl.RawWord, reason string) {
+	// A pure-SELECT skip with no side effects (fpconv1's 500k/1m extension
+	// stress queries) must not be executed: it only burns time. The marker
+	// is set by unsupportedSQL for statements with no DDL/DML.
+	if strings.Contains(reason, "(no-side-effects)") {
+		tp.emitLine("{ // %s — skipped: %s", nameExpr, reason)
+		tp.emitLine("}")
+		return
+	}
 	// Run the statement for its side effects (e.g. CREATE VIEW used by
 	// later subtests) but do not assert results — the engine cannot
 	// verify the window-function semantics. Errors are ignored so

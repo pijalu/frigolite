@@ -64,6 +64,14 @@ func (tp *transpiler) emitDBFuncPrologue(name, procName string, rest []tcl.RawWo
 		tp.emitStringMatchUDF(name, procName)
 		return true
 	}
+	// `db function regexp -argcount 2 test_regexp` — like.test's REGEXP
+	// overload whose proc body is `return [regexp $a $b]`. Emit a real
+	// regex-match closure instead of the nil stub so `x REGEXP '^abc'`
+	// filters rows (like-2.2).
+	if body, ok := globalProcBodies[procName]; ok && isRegexpProcBody(body) {
+		tp.emitRegexpUDF(name, procName)
+		return true
+	}
 	// `db function NAME proc` whose proc body is a single
 	// `string toupper $x` / `string tolower $x` command (selectC.test's
 	// longname_toupper): emit a real case-mapping closure instead of a nil
@@ -103,6 +111,18 @@ func (tp *transpiler) emitStringMatchUDF(name, procName string) {
 	tp.emitLine("\tpat := function.ValueText(args[0])")
 	tp.emitLine("\tstr := function.ValueText(args[1])")
 	tp.emitLine("\tif tclStringMatch(pat, str) { return int64(1), nil }")
+	tp.emitLine("\treturn int64(0), nil")
+	tp.emitLine("}, 2, 2)")
+}
+
+// emitRegexpUDF emits the TCL regexp-truth closure for
+// `db function regexp -argcount 2 test_regexp`. SQL calls regexp with the
+// pattern first, matching TCL's `regexp $a $b`.
+func (tp *transpiler) emitRegexpUDF(name, procName string) {
+	tp.emitLine("// db function %s %s (TCL regexp UDF: pattern against text)", name, procName)
+	tp.emitLine("%s.RegisterFunction(%q, func(args []interface{}) (interface{}, error) {", tp.dbVar, name)
+	tp.emitLine("\tif len(args) < 2 || args[0] == nil || args[1] == nil { return int64(0), nil }")
+	tp.emitLine("\tif tclRegexpMatch(function.ValueText(args[0]), function.ValueText(args[1])) == \"1\" { return int64(1), nil }")
 	tp.emitLine("\treturn int64(0), nil")
 	tp.emitLine("}, 2, 2)")
 }
@@ -458,6 +478,29 @@ func isStringMatchBody(body string) bool {
 		}
 	}
 	return true
+}
+
+// isRegexpProcBody reports whether a proc body is a single
+// `return [regexp $a $b]` command (like.test's test_regexp), the TCL
+// regexp-truth UDF shape. Shares the return/bracket unwrapping of
+// isStringMatchBody.
+func isRegexpProcBody(body string) bool {
+	b := strings.TrimSpace(body)
+	if strings.HasPrefix(b, "{") && strings.HasSuffix(b, "}") {
+		b = strings.TrimSpace(b[1 : len(b)-1])
+	}
+	if strings.HasPrefix(strings.ToLower(b), "return ") {
+		b = strings.TrimSpace(b[len("return "):])
+	}
+	if strings.HasPrefix(b, "[") && strings.HasSuffix(b, "]") {
+		b = strings.TrimSpace(b[1 : len(b)-1])
+	}
+	cmds := tcl.ParseCommands(b)
+	if len(cmds) != 1 || len(cmds[0]) != 3 {
+		return false
+	}
+	w := cmds[0]
+	return w[0].Text == "regexp" && strings.HasPrefix(w[1].Text, "$") && strings.HasPrefix(w[2].Text, "$")
 }
 
 // isStringCaseBody reports whether a proc body is a single

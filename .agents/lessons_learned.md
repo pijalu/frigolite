@@ -3551,3 +3551,21 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   bypass the guard; user SQL naming the same shadow table still fails.
   Track the module context on the adapter through which modules issue SQL,
   not by temporarily clearing the defensive setting.
+- tcl2go: an inline proc parameter that shadows the preamble connection
+  (`proc list_all_views {{db db}}`) has no separate Go string variable. Its
+  `$db` receiver must resolve to the `*DB` handle, and a db-eval result column
+  named `db` must not bind over that handle. Propagate rename maps into the
+  row-callback child transpiler so nested `$db eval` sees them.
+- tcl2go: resolving nested `[cmd ...]` inside `[expr ...]` must be restricted
+  to the shape being fixed (execsql/execsql2). A generic resolver steals
+  `[permutation]`, `[llength ...]` and `[db eval ...] eq {{}}` from their
+  dedicated handlers and silently changes unrelated generated packages.
+- tcl2go: SQL rendered from `[execsql {SQL}]` / `db eval` must go through
+  `collectBracedSQLExpression`, not `%q`, or declared `$var` references
+  (`LIMIT $L`) stay literal and SQLite reports datatype mismatch.
+- tcl2go: reuse existing runtime helpers before adding new ones. Adding a
+  second `tclRegexpMatch` duplicated the helper in every generated package;
+  the existing one returns "1"/"0" and needed only TCL `\y` → RE2 `\b`.
+- tcl2go: a skipped pure-SELECT test with no schema side effects must carry a
+  `(no-side-effects)` marker all the way to the skip emitter; otherwise a
+  500k-row stress query still runs for minutes under a no-op test.
