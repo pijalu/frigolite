@@ -56,6 +56,10 @@ func (e *Engine) materializeVtabModule(module vtab.Module, strArgs []string, val
 	if err := e.pushConjunctsToConstraintSink(vt, &opts); err != nil {
 		return nil, nil, err
 	}
+	// Module-consumed operator constraints (tclvar: value LIKE/GLOB/REGEXP in
+	// ::tclvar_set_omit=1 mode) leave the residual WHERE so the core does not
+	// call the operator again (vtabH 2.1.x expects zero operator calls).
+	e.bindOperatorConstraints(vt, opts.Where, opts.ConsumedOperators)
 	// fstree-style path narrowing: the FIRST usable GLOB/LIKE/EQ conjunct on
 	// the path column hands its value to the instance (xFilter parity).
 	e.bindPathConstraint(vt, opts.Where)
@@ -319,6 +323,38 @@ func readPlainVtabInstance(vt vtab.VirtualTable, maxRows int64, needed []bool) (
 		}
 	}
 	return readVtabRowsWithRowidsNeeded(vt, maxRows, needed)
+}
+
+// bindOperatorConstraints hands LIKE/GLOB/REGEXP conjuncts on a declared
+// column to a module implementing vtab.OperatorConstraintSink and records the
+// ones the module consumed (omit = 1) in consumed, so the residual WHERE drops
+// them.
+func (e *Engine) bindOperatorConstraints(vt vtab.VirtualTable, where sql.Expr, consumed map[sql.Expr]bool) {
+	sink, ok := vt.(vtab.OperatorConstraintSink)
+	if !ok || where == nil || consumed == nil {
+		return
+	}
+	for _, conj := range splitAndConjuncts(where) {
+		bo, isOp := conj.(*sql.BinaryOp)
+		if !isOp {
+			continue
+		}
+		op := strings.ToUpper(bo.Operator)
+		if op != "LIKE" && op != "GLOB" && op != "REGEXP" {
+			continue
+		}
+		cr, isRef := bo.Left.(*sql.ColumnRef)
+		if !isRef {
+			continue
+		}
+		val, verr := e.evalExpr(bo.Right, nil)
+		if verr != nil {
+			continue
+		}
+		if sink.PushOperatorConstraint(cr.Name, op, val) {
+			consumed[conj] = true
+		}
+	}
 }
 
 // vtabNeededColumns maps the statement's referenced column names onto the

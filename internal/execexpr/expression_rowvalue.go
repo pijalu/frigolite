@@ -640,8 +640,16 @@ func (ev *Evaluator) dispatchMatchLikeValues(op string, left, right interface{})
 	// function registered as like/glob/regexp REPLACES the built-in
 	// operator (expr.c sqlite3ExprCodeTarget, TK_LIKE_KW). The negated
 	// forms apply SQL NOT to the function's result.
-	if res, err, ok := ev.operatorFunctionOverride(op, left, right); ok {
-		return res, err, true
+	//
+	// Inside an opted-in vtab scan (vtab.OperatorOverloadCounter: test_tclvar's
+	// ::tclvar_set_omit=0 mode) the override is only PROBED: the module
+	// filtered the rows itself, and SQLite's own operator decides the result
+	// while the user function is invoked once per TRUE evaluation (vtabH
+	// 2.0.x: rows come from the built-in GLOB, the counter from the probe).
+	if !ev.ctx.OverloadProbe() {
+		if res, err, ok := ev.operatorFunctionOverride(op, left, right); ok {
+			return res, err, true
+		}
 	}
 	switch op {
 	case "LIKE":

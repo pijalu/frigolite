@@ -422,11 +422,16 @@ func (e *SelectEngine) execCreatedVTabForm(s *sql.SelectStmt) (*Result, bool) {
 // residual clause left after the materializer consumed (omitted) vtab
 // constraints; s itself when nothing was consumed.
 func (e *SelectEngine) withVtabResidualWhere(s *sql.SelectStmt, opts *VtabScanOptions) *sql.SelectStmt {
-	if opts.Residual == nil || *opts.Residual == s.Where {
+	where := s.Where
+	if opts.Residual != nil {
+		where = *opts.Residual
+	}
+	where = dropConsumedOperators(where, opts.ConsumedOperators)
+	if where == s.Where {
 		return s
 	}
 	ns := *s
-	ns.Where = *opts.Residual
+	ns.Where = where
 	return &ns
 }
 
@@ -464,6 +469,9 @@ func (e *SelectEngine) vtabScanOptions(s *sql.SelectStmt) VtabScanOptions {
 		Offset:         s.Offset,
 		RefColumnNames: collectVtabRefCols(s),
 		RefAllColumns:  selectStarCoversVtab(s),
+		// Modules may consume operator constraints (omit = 1) while the scan
+		// materializes; the residual WHERE is recomputed afterwards.
+		ConsumedOperators: map[sql.Expr]bool{},
 	}
 	// The row cap is only safe for unbounded generator modules (series,
 	// wholenumber) whose ValueRangeNarrower bounds the scan; for every other

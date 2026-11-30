@@ -87,6 +87,10 @@ type VtabScanOptions struct {
 	// GROUP BY/HAVING; unresolved names included — the planner intersects
 	// them with the declared columns to build colUsed).
 	RefColumnNames []string
+	// ConsumedOperators, when non-nil, collects the WHERE conjuncts a module
+	// reported as consumed (xBestIndex aConstraintUsage[].omit = 1): the vtab
+	// scan drops them from the residual WHERE instead of re-checking them.
+	ConsumedOperators map[sql.Expr]bool
 	// RefAllColumns is true when the statement projects a wildcard for the
 	// vtab (SELECT * / SELECT t.*), meaning every declared column is used
 	// (sqlite3 colUsed: * expansion marks all bits).

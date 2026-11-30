@@ -158,3 +158,12 @@ type LimitPushdown interface {
 type MatchConstraintSetter interface {
 	SetMatchConstraint(column, target string)
 }
+
+// OperatorConstraintSink is implemented by virtual tables that filter
+// LIKE/GLOB/REGEXP conjuncts on one of their columns themselves (xBestIndex
+// aConstraintUsage[].argvIndex). The scan applies the pattern to every row;
+// consumed reports that the conjunct is also omitted from the residual WHERE
+// (aConstraintUsage[].omit = 1), so the core does not re-evaluate the operator.
+type OperatorConstraintSink interface {
+	PushOperatorConstraint(column, op string, value interface{}) (consumed bool)
+}

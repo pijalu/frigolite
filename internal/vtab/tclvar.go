@@ -2,10 +2,12 @@ package vtab
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 
+	"github.com/pijalu/frigolite/internal/function"
 	"github.com/pijalu/frigolite/internal/util"
 )
 
@@ -113,6 +115,95 @@ func (m *TclVarModule) Eponymous() bool { return true }
 type tclvarVTab struct {
 	matchCol string // column a MATCH constraint consumed ("" = none)
 	matchPat string // TCL string-match pattern (glob syntax)
+	// valueFilters holds the LIKE/GLOB/REGEXP patterns pushed on the "value"
+	// column (test_tclvar.c xFilter applies them with SQL semantics); every
+	// one must match for the row to survive.
+	valueFilters []tclvarValueFilter
+}
+
+// tclvarValueFilter is one operator constraint on the value column.
+type tclvarValueFilter struct {
+	op      string // LIKE, GLOB, REGEXP
+	pattern string
+}
+
+// PushOperatorConstraint implements OperatorConstraintSink: the value
+// column's LIKE/GLOB/REGEXP constraints are applied by the scan itself, and
+// — in omit mode (::tclvar_set_omit=1) — consumed, so the core does not
+// re-evaluate the operator (vtabH 2.1.x expects no operator calls then).
+func (v *tclvarVTab) PushOperatorConstraint(column, op string, value interface{}) bool {
+	if !strings.EqualFold(column, "value") {
+		return false
+	}
+	pat, ok := util.UnwrapColumnValue(value).(string)
+	if !ok {
+		return false
+	}
+	switch strings.ToUpper(op) {
+	case "LIKE", "GLOB", "REGEXP":
+		v.valueFilters = append(v.valueFilters, tclvarValueFilter{op: strings.ToUpper(op), pattern: pat})
+		return vtabOmitMode() == "1"
+	}
+	return false
+}
+
+// valueMatches applies the pushed value filters with SQL semantics.
+func (v *tclvarVTab) valueMatches(value string) bool {
+	for _, f := range v.valueFilters {
+		switch f.op {
+		case "LIKE":
+			if !likeString(value, f.pattern) {
+				return false
+			}
+		case "GLOB":
+			if !function.GlobMatch(value, f.pattern) {
+				return false
+			}
+		case "REGEXP":
+			re, err := regexp.Compile(f.pattern)
+			if err != nil || !re.MatchString(value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// likeString applies SQL LIKE matching (case-insensitive for ASCII, % and _
+// wildcards), the semantics the core's LIKE operator uses.
+func likeString(value, pattern string) bool {
+	v := []rune(strings.ToLower(value))
+	p := []rune(strings.ToLower(pattern))
+	return likeMatchRunes(p, v)
+}
+
+// likeMatchRunes matches the pattern runes against the value runes with the
+// usual greedy backtracking over '%'.
+func likeMatchRunes(p, v []rune) bool {
+	pi, vi := 0, 0
+	star, match := -1, 0
+	for vi < len(v) {
+		if pi < len(p) && (p[pi] == '_' || p[pi] == v[vi]) {
+			pi++
+			vi++
+			continue
+		}
+		if pi < len(p) && p[pi] == '%' {
+			star, match = pi, vi
+			pi++
+			continue
+		}
+		if star < 0 {
+			return false
+		}
+		pi = star + 1
+		match++
+		vi = match
+	}
+	for pi < len(p) && p[pi] == '%' {
+		pi++
+	}
+	return pi == len(p)
 }
 
 // SetMatchConstraint implements MatchConstraintSetter: absorbs
@@ -247,7 +338,7 @@ func (v *tclvarVTab) BestIndex(input []byte) ([]byte, error) { return nil, nil }
 // deterministic.
 func (v *tclvarVTab) Open() (Cursor, error) {
 	keys, vals := tclvarSnapshot()
-	keys = v.applyMatchFilter(keys)
+	keys = v.applyMatchFilter(keys, vals)
 	return &tclvarCursor{keys: keys, vals: vals}, nil
 }
 
@@ -270,7 +361,10 @@ func tclvarSnapshot() ([]string, map[string]string) {
 
 // applyMatchFilter applies the absorbed MATCH constraint: keep only rows
 // whose matched field satisfies the TCL string-match pattern.
-func (v *tclvarVTab) applyMatchFilter(keys []string) []string {
+func (v *tclvarVTab) applyMatchFilter(keys []string, vals map[string]string) []string {
+	if len(v.valueFilters) > 0 {
+		keys = v.filterByValue(keys, vals)
+	}
 	if v.matchCol == "" || v.matchPat == "" {
 		return keys
 	}
@@ -290,6 +384,18 @@ func (v *tclvarVTab) applyMatchFilter(keys []string) []string {
 			if tclStrMatch(v.matchPat, cand) {
 				kept = append(kept, k)
 			}
+		}
+	}
+	return kept
+}
+
+// filterByValue keeps the rows whose registered value satisfies every pushed
+// LIKE/GLOB/REGEXP constraint.
+func (v *tclvarVTab) filterByValue(keys []string, vals map[string]string) []string {
+	kept := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if v.valueMatches(vals[k]) {
+			kept = append(kept, k)
 		}
 	}
 	return kept
