@@ -3545,3 +3545,9 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   non-deferred operand and copies its docid to the gate: the gate still
   visits that row even if the deferred side proves false. Zero the deferred
   phrase's poslist, not its non-deferred sibling's hits.
+- `SQLITE_DBCONFIG_DEFENSIVE` does not freeze virtual-table shadow tables:
+  `sqlite3ReadOnlyShadowTables` returns false while `db->pVtabCtx` is set.
+  A module's re-entrant SQL (`CREATE TABLE b_data`, `%_content` writes) must
+  bypass the guard; user SQL naming the same shadow table still fails.
+  Track the module context on the adapter through which modules issue SQL,
+  not by temporarily clearing the defensive setting.

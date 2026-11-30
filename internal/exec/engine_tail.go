@@ -577,14 +577,9 @@ func (e *Engine) isEntryShadowName(entry *schema.Entry, name string) bool {
 	return ok && shadow.ShadowName(entry.Name, name)
 }
 
-func defensiveShadowError(name, verb string) *Result {
-	if verb == "reserved" {
-		return &Result{Error: fmt.Errorf("object name reserved for internal use: %s", name)}
-	}
-	return &Result{Error: fmt.Errorf("table %s may not be %s", name, verb)}
-}
-
-func (e *Engine) defensiveShadowGuard(stmt sql.Stmt) *Result {
+// defensiveShadowTarget extracts the object name and operation wording used
+// by the defensive shadow-table guard.
+func defensiveShadowTarget(stmt sql.Stmt) (string, string) {
 	target, verb := "", "modified"
 	switch s := stmt.(type) {
 	case *sql.InsertStmt:
@@ -604,6 +599,24 @@ func (e *Engine) defensiveShadowGuard(stmt sql.Stmt) *Result {
 	case *sql.CreateVirtualTableStmt:
 		target, verb = s.Name, "reserved"
 	}
+	return target, verb
+}
+
+func defensiveShadowError(name, verb string) *Result {
+	if verb == "reserved" {
+		return &Result{Error: fmt.Errorf("object name reserved for internal use: %s", name)}
+	}
+	return &Result{Error: fmt.Errorf("table %s may not be %s", name, verb)}
+}
+
+func (e *Engine) defensiveShadowGuard(stmt sql.Stmt) *Result {
+	// SQLite's shadow-table read-only check (build.c sqlite3ReadOnlyShadowTables)
+	// is disabled while db->pVtabCtx is set: the module itself must be able to
+	// create and write its shadow tables under defensive mode.
+	if e.vtabCtxDepth > 0 {
+		return nil
+	}
+	target, verb := defensiveShadowTarget(stmt)
 	if target == "" {
 		return nil
 	}

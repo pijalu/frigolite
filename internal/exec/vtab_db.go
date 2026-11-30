@@ -27,6 +27,16 @@ type engineVtabDB struct{ e *Engine }
 // The statements C performs as direct blob/btree I/O (fts5's %_data and
 // %_idx writes) belong on ExecSQLUntracked instead.
 func (d engineVtabDB) ExecSQL(sql string, args ...interface{}) ([][]interface{}, error) {
+	return d.execSQLInModuleContext(sql, args...)
+}
+
+// execSQLInModuleContext runs module-issued SQL while the engine is marked as
+// inside a virtual-table callback. This is the adapter equivalent of C's
+// db->pVtabCtx: defensive shadow-table checks are suspended for these
+// statements, but never for SQL the user submits directly.
+func (d engineVtabDB) execSQLInModuleContext(sql string, args ...interface{}) ([][]interface{}, error) {
+	d.e.vtabCtxDepth++
+	defer func() { d.e.vtabCtxDepth-- }()
 	stmts, err := parse.ParseSQL(sql)
 	if err != nil {
 		return nil, err
@@ -47,21 +57,9 @@ func (d engineVtabDB) ExecSQL(sql string, args ...interface{}) ([][]interface{},
 // into sqlite3_total_changes (C's direct blob/btree shadow I/O — fts5's
 // %_data segment/structure payloads and %_idx dlidx rows).
 func (d engineVtabDB) ExecSQLUntracked(sql string, args ...interface{}) ([][]interface{}, error) {
-	stmts, err := parse.ParseSQL(sql)
-	if err != nil {
-		return nil, err
-	}
 	endInternal := d.e.BeginInternalWrites()
 	defer endInternal()
-	var rows [][]interface{}
-	for _, s := range stmts {
-		res := d.e.Exec(s)
-		if res.Error != nil {
-			return nil, res.Error
-		}
-		rows = res.Rows
-	}
-	return rows, nil
+	return d.execSQLInModuleContext(sql, args...)
 }
 
 // ExecSQLNoVtab runs one or more SQL statements under SQLite's
@@ -74,7 +72,7 @@ func (d engineVtabDB) ExecSQLUntracked(sql string, args ...interface{}) ([][]int
 func (d engineVtabDB) ExecSQLNoVtab(sql string, args ...interface{}) ([][]interface{}, error) {
 	d.e.noVtabDepth++
 	defer func() { d.e.noVtabDepth-- }()
-	return d.ExecSQL(sql, args...)
+	return d.execSQLInModuleContext(sql, args...)
 }
 
 // PrepareShadowStatements reproduces the connect-time effect of rtreeSqlInit's

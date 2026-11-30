@@ -299,6 +299,17 @@ Plan:
    name refusal.
 3. Verify `fts5misc`, FTS5 native suite, SOLID.
 
+Resolution (2026-11-30):
+
+1. `engineVtabDB` wraps every module-issued SQL batch in a `vtabCtxDepth`
+   scope. It is the adapter equivalent of C's `db->pVtabCtx` and is the only
+   place shadow DDL/DML re-enters the engine from a module.
+2. `defensiveShadowGuard` returns early while that depth is positive, so
+   FTS5/rtree/spellfix may create and write their shadow tables under
+   `SQLITE_DBCONFIG_DEFENSIVE`; user SQL still gets the reserved-name error.
+3. `engine.go` constructor/settings block moved to `engine_constructor.go`
+   for the hard 1000-line quality gate; behavior unchanged.
+
 ### WP6 — Corrupt-image detection/error text (P1/P2)
 
 Evidence:

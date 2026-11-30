@@ -3,11 +3,11 @@
 ## State
 
 - Active goal: `daring.elk`.
-- Todo `t6` in progress: WP4 FTS3 ordering/matchinfo (implemented; final
+- Todo `t7` in progress: WP5 defensive shadow guard (implemented; final
   verification and commit pending).
-- HEAD at last commit: `156026345`; WP1–WP3 committed.
+- HEAD at last commit: `7009bdc72`; WP1–WP4 committed.
 - Plan: `portplan/PLAN_2026-11-30_REVIEWED_FIXES.md`.
-- WP4 engine changes and native pins are implemented but not yet committed.
+- WP5 engine changes and native pin are implemented but not yet committed.
 
 ## Evidence carried from review
 
@@ -131,10 +131,25 @@
   `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; combined leaves
   at `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-wp4-combined.Wv3scO`.
 
+## WP5 state (2026-11-30, implemented)
+
+- `engineVtabDB` wraps module-issued SQL in `vtabCtxDepth`, the adapter form
+  of C's `db->pVtabCtx`. `defensiveShadowGuard` returns early inside that
+  scope, so FTS5/rtree/spellfix can create and write shadow tables under
+  defensive mode while user DDL still reports the reserved-name error.
+- Native pin: `frigolite_defensive_shadow_test.go` (oracle-matched FTS5
+  creation plus `CREATE TABLE b_data` refusal).
+- Targeted generated `fts5misc` green. Full split gate and SOLID green.
+- Quality gate: staticcheck/gocyclo green; gocognit emitted only its known
+  unresolved-recursion note. Sharded harness split into 0..7 and 8..15:
+  `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; combined leaves
+  at `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-wp5-combined.3HVs6u`.
+
 ## Restart point
 
-1. WP4 is committed as its own FTS unit; resume at `t7`.
-2. Start `t7` shadow guard, then converter/DDL/planner packages in plan order.
+1. WP5 is committed as its own defensive/DDL unit; resume at `t8`.
+2. Start converter/harness artifacts, then DDL/state and planner packages in
+   plan order.
 
 ## Decisions
 
