@@ -322,7 +322,7 @@ func (e *Engine) readVtabPlanStreams(vt vtab.VirtualTable, ii *vtab.IndexInfo, c
 	seenRowids := make(map[int64]struct{})
 	for _, argv := range combos {
 		remaining := opts.MaxRows - int64(len(all))
-		rows, rowids, err := readVtabPlanStream(vt, ii, argv, remaining)
+		rows, rowids, err := readVtabPlanStream(vt, ii, argv, remaining, vtabNeededColumns(vt, opts))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -349,7 +349,7 @@ func (e *Engine) readVtabPlanStreams(vt vtab.VirtualTable, ii *vtab.IndexInfo, c
 // readVtabPlanStream drains one xFilter call's row stream: Open (xOpen),
 // FilterPlan (xFilter), then read (xNext/xColumn parity). The cursor is
 // closed by readCursorRowsWithRowids, including on the FilterPlan error path.
-func readVtabPlanStream(vt vtab.VirtualTable, ii *vtab.IndexInfo, argv []interface{}, maxRows int64) ([][]interface{}, []int64, error) {
+func readVtabPlanStream(vt vtab.VirtualTable, ii *vtab.IndexInfo, argv []interface{}, maxRows int64, needed []bool) ([][]interface{}, []int64, error) {
 	cur, err := vt.Open()
 	if err != nil {
 		return nil, nil, err
@@ -360,5 +360,5 @@ func readVtabPlanStream(vt vtab.VirtualTable, ii *vtab.IndexInfo, argv []interfa
 			return nil, nil, ferr
 		}
 	}
-	return readCursorRowsWithRowids(cur, maxRows)
+	return readCursorRowsWithRowids(cur, maxRows, needed)
 }

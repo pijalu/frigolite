@@ -310,34 +310,35 @@ func readVtabRows(vt vtab.VirtualTable) ([][]interface{}, error) {
 // rowids is nil when the cursor has no rowid support. maxRows caps the row
 // count (LIMIT pushdown parity); negative means unlimited.
 func readVtabRowsWithRowids(vt vtab.VirtualTable, maxRows int64) ([][]interface{}, []int64, error) {
+	return readVtabRowsWithRowidsNeeded(vt, maxRows, nil)
+}
+
+// readVtabRowsWithRowidsNeeded is readVtabRowsWithRowids with a per-column
+// "needed" mask: an unneeded column is delivered as NULL without asking the
+// cursor for it (SQLite's OP_VColumn only runs for referenced columns, so a
+// vtab's expensive column — fstree's file contents — is never computed unless
+// the statement selects it). A nil mask reads every column.
+func readVtabRowsWithRowidsNeeded(vt vtab.VirtualTable, maxRows int64, needed []bool) ([][]interface{}, []int64, error) {
 	cur, err := vt.Open()
 	if err != nil {
 		return nil, nil, err
 	}
-	return readCursorRowsWithRowids(cur, maxRows)
+	return readCursorRowsWithRowids(cur, maxRows, needed)
 }
 
-// readCursorRowsWithRowids drains an ALREADY-OPENED cursor (and closes it),
-// collecting every row plus native rowids when the cursor exposes them (vtab
-// xRowid parity). It is the cursor-side half of readVtabRowsWithRowids, split
-// so the xBestIndex/xFilter glue (vtab_bestindex.go) can run FilterPlan on a
-// cursor before its rows are read. maxRows caps the row count (LIMIT pushdown
-// parity); negative means unlimited.
-func readCursorRowsWithRowids(cur vtab.Cursor, maxRows int64) ([][]interface{}, []int64, error) {
+// readCursorRowsWithRowids drains an opened cursor (and closes it), collecting
+// every row plus native rowids when the cursor exposes them (vtab xRowid
+// parity). It is the cursor-side half of readVtabRowsWithRowids, split so the
+// xBestIndex/xFilter glue (vtab_bestindex.go) can run FilterPlan on a cursor
+// before its rows are read. maxRows caps the row count (LIMIT pushdown
+// parity); negative means unlimited. A nil needed mask reads every column.
+func readCursorRowsWithRowids(cur vtab.Cursor, maxRows int64, needed []bool) ([][]interface{}, []int64, error) {
 	defer cur.Close()
 	ridCur, hasRowids := cur.(vtab.RowidCursor)
 	var rows [][]interface{}
 	var rowids []int64
 	for cur.Next() {
-		var row []interface{}
-		for i := 0; ; i++ {
-			val, err := cur.Column(i)
-			if err != nil {
-				break
-			}
-			row = append(row, val)
-		}
-		rows = append(rows, row)
+		rows = append(rows, readCursorRow(cur, needed))
 		if hasRowids {
 			rowids = append(rowids, ridCur.Rowid())
 		}
@@ -346,6 +347,32 @@ func readCursorRowsWithRowids(cur vtab.Cursor, maxRows int64) ([][]interface{}, 
 		}
 	}
 	return rows, rowids, nil
+}
+
+// readCursorRow reads one cursor row: every column up to the first that
+// errors, or — with a needed mask — exactly the masked columns, with an
+// unneeded column left NULL (SQLite never runs OP_VColumn for it).
+func readCursorRow(cur vtab.Cursor, needed []bool) []interface{} {
+	if needed != nil {
+		row := make([]interface{}, len(needed))
+		for i, want := range needed {
+			if !want {
+				continue
+			}
+			if val, err := cur.Column(i); err == nil {
+				row[i] = val
+			}
+		}
+		return row
+	}
+	var row []interface{}
+	for i := 0; ; i++ {
+		val, err := cur.Column(i)
+		if err != nil {
+			return row
+		}
+		row = append(row, val)
+	}
 }
 
 // vtabColumnDefs builds column definitions from the vtab's declared columns,

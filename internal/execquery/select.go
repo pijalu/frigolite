@@ -530,6 +530,12 @@ func collectVtabRefCols(s *sql.SelectStmt) []string {
 		add(gb)
 	}
 	add(s.Having)
+	// A JOIN's ON expression compares this term's columns against the other
+	// side, so those columns must be materialized even when the select list
+	// never names them (a LEFT JOIN's left term is read before the ON runs).
+	for _, j := range s.Joins {
+		add(j.On)
+	}
 	return names
 }
 

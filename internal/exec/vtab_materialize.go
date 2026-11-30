@@ -71,7 +71,7 @@ func (e *Engine) materializeVtabModule(module vtab.Module, strArgs []string, val
 	if len(combos) == 0 {
 		// No pushable constraints: validate the plain instance (series.c
 		// bStartSeen rejects an unusable/missing START binding) and read.
-		return readPlainVtabInstance(vt, opts.MaxRows)
+		return readPlainVtabInstance(vt, opts.MaxRows, vtabNeededColumns(vt, opts))
 	}
 	return e.readVtabHiddenCombos(module, strArgs, valArgs, opts, bindSchema, combos)
 }
@@ -312,13 +312,53 @@ func (e *Engine) bindMatchConjunct(setter vtab.MatchConstraintSetter, conj sql.E
 
 // readPlainVtabInstance validates the constraint-free instance (series.c
 // bStartSeen rejects an unusable/missing START binding) and reads it.
-func readPlainVtabInstance(vt vtab.VirtualTable, maxRows int64) ([][]interface{}, []int64, error) {
+func readPlainVtabInstance(vt vtab.VirtualTable, maxRows int64, needed []bool) ([][]interface{}, []int64, error) {
 	if iv, ok := vt.(vtab.InstanceValidator); ok {
 		if verr := iv.ValidateInstance(); verr != nil {
 			return nil, nil, verr
 		}
 	}
-	return readVtabRowsWithRowids(vt, maxRows)
+	return readVtabRowsWithRowidsNeeded(vt, maxRows, needed)
+}
+
+// vtabNeededColumns maps the statement's referenced column names onto the
+// instance's declared column order, so the read path can skip columns the
+// statement never mentions (SQLite's OP_VColumn runs only for referenced
+// columns; fstree's "data" column loads a whole file). A wildcard projection,
+// a module without ColumnInfo, or a statement that names no column returns
+// nil (read every column).
+func vtabNeededColumns(vt vtab.VirtualTable, opts execquery.VtabScanOptions) []bool {
+	// A join constraint (LEFT JOIN ... ON) is evaluated against this term's
+	// row by the join executor, and its referenced columns are not part of
+	// RefColumnNames in every join shape, so keep them all available
+	// (frigolite_bestindex_test.go's leftJoinONConstraint).
+	if opts.RefAllColumns || opts.JoinOn != nil || len(opts.RefColumnNames) == 0 {
+		return nil
+	}
+	ci, ok := vt.(vtab.ColumnInfo)
+	if !ok {
+		return nil
+	}
+	cols := ci.Columns()
+	if len(cols) == 0 {
+		return nil
+	}
+	want := make(map[string]bool, len(opts.RefColumnNames))
+	for _, name := range opts.RefColumnNames {
+		want[strings.ToLower(name)] = true
+	}
+	needed := make([]bool, len(cols))
+	any := false
+	for i, name := range cols {
+		if want[strings.ToLower(name)] {
+			needed[i] = true
+			any = true
+		}
+	}
+	if !any {
+		return nil // nothing resolved against the declared columns: keep them all
+	}
+	return needed
 }
 
 // readVtabHiddenCombos materializes one pristine instance per hidden-column
@@ -329,7 +369,7 @@ func (e *Engine) readVtabHiddenCombos(module vtab.Module, strArgs []string, valA
 	var allRowids []int64
 	for _, combo := range combos {
 		remaining := opts.MaxRows - int64(len(all))
-		rows, rowids, err := e.readVtabComboRows(module, strArgs, valArgs, bindSchema, combo, remaining)
+		rows, rowids, err := e.readVtabComboRows(module, strArgs, valArgs, bindSchema, combo, remaining, opts)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -344,7 +384,7 @@ func (e *Engine) readVtabHiddenCombos(module vtab.Module, strArgs []string, valA
 
 // readVtabComboRows reads one constraint combination from a fresh instance so
 // bindings never accumulate across combinations.
-func (e *Engine) readVtabComboRows(module vtab.Module, strArgs []string, valArgs []interface{}, bindSchema func(vtab.VirtualTable) error, combo []vtabBinding, maxRows int64) ([][]interface{}, []int64, error) {
+func (e *Engine) readVtabComboRows(module vtab.Module, strArgs []string, valArgs []interface{}, bindSchema func(vtab.VirtualTable) error, combo []vtabBinding, maxRows int64, opts execquery.VtabScanOptions) ([][]interface{}, []int64, error) {
 	instance, err := createVtabModuleConn(module, strArgs, valArgs)
 	if err != nil {
 		return nil, nil, err
@@ -355,7 +395,7 @@ func (e *Engine) readVtabComboRows(module vtab.Module, strArgs []string, valArgs
 	if err := applyVtabConstraints(instance, combo); err != nil {
 		return nil, nil, err
 	}
-	return readVtabRowsWithRowids(instance, maxRows)
+	return readVtabRowsWithRowidsNeeded(instance, maxRows, vtabNeededColumns(instance, opts))
 }
 
 // applyVtabConstraints applies one combination of hidden-column bindings to
