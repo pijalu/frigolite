@@ -16,7 +16,19 @@ import (
 // estimated row count, and formatted column conditions for the plan output.
 // It always renders the conditions: the caller is EXPLAIN QUERY PLAN.
 func (e *SelectEngine) bestIndexForQuery(tableName string, where sql.Expr, estimate *float64) (string, string) {
-	name, conditions, _ := e.bestIndexForRowCount(tableName, where, estimate, e.tableRowCount(tableName), true)
+	return e.bestIndexForQuerySatisfied(tableName, where, estimate, nil, nil)
+}
+
+// bestIndexForQuerySatisfied is bestIndexForQuery restricted to the
+// constraints whose prerequisites are satisfied: a ref bound to a column of an
+// unplanned FROM table cannot drive this loop (see joinSatisfiedRefFilter).
+// planned=nil keeps every ref (no join context).
+func (e *SelectEngine) bestIndexForQuerySatisfied(tableName string, where sql.Expr, estimate *float64, planned []string, from []queryTable) (string, string) {
+	var filter func([]indexedRef) []indexedRef
+	if len(from) > 0 {
+		filter = e.joinSatisfiedRefFilter(planned, from)
+	}
+	name, conditions, _ := e.bestIndexForRowCountFiltered(tableName, where, estimate, e.tableRowCount(tableName), true, filter)
 	return name, conditions
 }
 
@@ -34,11 +46,22 @@ func (e *SelectEngine) bestIndexForQuery(tableName string, where sql.Expr, estim
 // formatConditions' strings.Builder/Sprintf/error chain), so on that path the
 // second return value is the empty string.
 func (e *SelectEngine) bestIndexForRowCount(tableName string, where sql.Expr, estimate *float64, rowCount int64, wantConditions bool) (string, string, error) {
+	return e.bestIndexForRowCountFiltered(tableName, where, estimate, rowCount, wantConditions, nil)
+}
+
+// bestIndexForRowCountFiltered is bestIndexForRowCount with a ref filter
+// applied to the seek-eligible constraints before scoring. EXPLAIN uses it to
+// drop refs whose bound depends on a join table that has not been planned yet
+// (where.c only considers constraints whose prerequisites are satisfied).
+func (e *SelectEngine) bestIndexForRowCountFiltered(tableName string, where sql.Expr, estimate *float64, rowCount int64, wantConditions bool, refFilter func([]indexedRef) []indexedRef) (string, string, error) {
 	refs, sk, cached := e.bestIndexCollectFilteredRefs(where, tableName)
 	if len(refs) == 0 {
 		return "", "", nil
 	}
 	refs = e.bestIndexSeekRefs(refs, tableName, sk, cached)
+	if refFilter != nil {
+		refs = refFilter(refs)
+	}
 	if len(refs) == 0 {
 		return "", "", nil
 	}

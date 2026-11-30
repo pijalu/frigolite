@@ -712,7 +712,7 @@ func isIdentChar(c byte) bool {
 // FROM-clause subquery that must be materialized becomes a CO-ROUTINE node
 // (body plan nested) followed by a SCAN of the subquery alias; the caller
 // splices those sibling nodes into the join plan.
-func (e *SelectEngine) joinNodeFor(t queryTable, planned []string, joins []joinRef, s *sql.SelectStmt) []planNode {
+func (e *SelectEngine) joinNodeFor(t queryTable, planned []string, joins []joinRef, s *sql.SelectStmt, from []queryTable) []planNode {
 	if orNode := e.joinOrNodeFor(t, planned, s); orNode != nil {
 		// The operand's loop is a MULTI-INDEX OR (wherecode.c Case 5): one
 		// sub-plan per arm in execution order.
@@ -730,7 +730,7 @@ func (e *SelectEngine) joinNodeFor(t queryTable, planned []string, joins []joinR
 	if t.subquery != nil && needsMaterialization(t.subquery) {
 		return e.coroutineNode(t)
 	}
-	return e.joinScanNode(t, s)
+	return e.joinScanNode(t, s, planned, from)
 }
 
 // joinSearchNode emits the SEARCH node for a join table whose join column is
@@ -789,10 +789,10 @@ func (e *SelectEngine) coroutineNode(t queryTable) []planNode {
 // predicate: a skip-scan when an index's unconstrained leading cols have low
 // cardinality, else an index SEARCH on selective constant predicates, else a
 // SCAN.
-func (e *SelectEngine) joinScanNode(t queryTable, s *sql.SelectStmt) []planNode {
+func (e *SelectEngine) joinScanNode(t queryTable, s *sql.SelectStmt, planned []string, from []queryTable) []planNode {
 	nRow := e.estimatedRowCount(t.real)
 	est := float64(nRow)
-	idx, conds := e.bestIndexForQuery(t.real, s.Where, &est)
+	idx, conds := e.bestIndexForQuerySatisfied(t.real, s.Where, &est, planned, from)
 	// Skip-scan: when an index's leading cols are unconstrained but a later
 	// col is constrained (e.g. WHERE c=y in a join), the planner iterates
 	// each distinct leading prefix. For joins we still consider skip-scan

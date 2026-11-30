@@ -54,7 +54,7 @@ func (e *SelectEngine) planJoin(tables []queryTable, s *sql.SelectStmt) []planNo
 		}
 	}
 
-	nodes := e.joinNodeFor(tables[driver], nil, joinRefs[driver], s)
+	nodes := e.joinNodeFor(tables[driver], nil, joinRefs[driver], s, tables)
 	return e.planJoinRemaining(nodes, tables, remaining, planned, plannedIdx, joinRefs, prereqs, s)
 }
 
@@ -259,7 +259,7 @@ func (e *SelectEngine) planJoinRemaining(nodes []planNode, tables []queryTable, 
 		next := e.nextJoinTable(remaining, joinRefs, planned, plannedIdx, prereqs)
 		i := remaining[next]
 		remaining = append(remaining[:next], remaining[next+1:]...)
-		nodes = append(nodes, e.joinNodeFor(tables[i], planned, joinRefs[i], s)...)
+		nodes = append(nodes, e.joinNodeFor(tables[i], planned, joinRefs[i], s, tables)...)
 		planned = append(planned, tables[i].display)
 		plannedIdx = append(plannedIdx, i)
 	}
