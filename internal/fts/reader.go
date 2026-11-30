@@ -137,6 +137,10 @@ func (idx *InvertedIndex) MergeFrom(other *InvertedIndex) {
 			idx.addPosting(term, p.DocID, p.Column, p.Position)
 		}
 	}
+	if other.corruptAfterTerm != "" &&
+		(idx.corruptAfterTerm == "" || other.corruptAfterTerm < idx.corruptAfterTerm) {
+		idx.corruptAfterTerm = other.corruptAfterTerm
+	}
 	for term := range other.corruptTerms {
 		if idx.corruptTerms == nil {
 			idx.corruptTerms = make(map[string]bool)
@@ -367,14 +371,30 @@ func (idx *InvertedIndex) loadLeaf(leaf []byte, pos int, prevTerm []byte) ([]byt
 			// segment b-tree term lookup (fts3SegReaderNew bLookup), so
 			// the damaged term never surfaces unless queried; keep the
 			// terms loaded so far (fts3corrupt7 1.1). The damaged term's
-			// name is unknowable, so nothing is added to corruptTerms.
+			// name is unknowable, so nothing is added to corruptTerms; the
+			// last readable term marks where a prefix scan that has to walk
+			// past it must fail (fts4record 1.5.2).
+			idx.recordCorruptAfter(string(prev))
 			return prev, nil
 		}
 		pos = next
 		first = false
 		doclist, dnext, okDoc := readLeafDoclistBytes(leaf, pos)
 		if !okDoc {
-			return prev, fmt.Errorf("corrupt segment root")
+			idx.recordCorruptTerm(string(term))
+			idx.recordCorruptAfter(string(prev))
+			return prev, nil
+		}
+		// fts3_write.c fts3SegReaderNext: a non-empty doclist whose final byte
+		// is not the 0x00 terminator is FTS_CORRUPT_VTAB (fts4record 1.3.2:
+		// a segdir root whose second doclist ends 0x01). An EMPTY doclist is
+		// still accepted: the era's reader yields no rows for it
+		// (fts3corrupt7 1.1, see loadDoclist). Either way the remaining terms
+		// of this node are unreadable, so the break is structural.
+		if len(doclist) > 0 && doclist[len(doclist)-1] != 0 {
+			idx.recordCorruptTerm(string(term))
+			idx.recordCorruptAfter(string(prev))
+			return prev, nil
 		}
 		// The node buffer beyond the declared doclist length is the C
 		// reader's continuation: position parsing is sentinel-driven, so an
@@ -400,6 +420,17 @@ func readLeafDoclistBytes(leaf []byte, pos int) ([]byte, int, bool) {
 		return nil, pos, false
 	}
 	return leaf[pos : pos+int(nDoclist)], pos + int(nDoclist), true
+}
+
+// recordCorruptAfter records the last term a node could read before its term
+// framing broke: a prefix scan that must advance past that term fails.
+func (idx *InvertedIndex) recordCorruptAfter(term string) {
+	if term == "" {
+		return
+	}
+	if idx.corruptAfterTerm == "" || term < idx.corruptAfterTerm {
+		idx.corruptAfterTerm = term
+	}
 }
 
 // recordCorruptTerm marks a term whose doclist could not be loaded. A MATCH

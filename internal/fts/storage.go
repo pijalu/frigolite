@@ -57,6 +57,13 @@ type InvertedIndex struct {
 	// malformed" (fts3corrupt4 11.1/19.1), while queries on other terms
 	// succeed (fts3corrupt4 13.1/24.2).
 	corruptTerms map[string]bool
+	// corruptAfterTerm names the last term a segment could read before a
+	// term-framing break made the rest of that node unparseable. A PREFIX
+	// scan whose prefix this term still carries must advance past it and so
+	// fails with "database disk image is malformed", while an exact-term
+	// query on an earlier term reads its own doclist and stops before the
+	// break (fts3corrupt7 1.1 succeeds; fts4record 1.5.2's 'term*' fails).
+	corruptAfterTerm string
 	// contentDoclistSizes caches deferred-doclist size estimates from stored
 	// content. It is invalidated by every index mutation; without it a query
 	// evaluated once per row would re-tokenize the whole table for each term.

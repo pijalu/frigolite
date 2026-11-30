@@ -90,7 +90,13 @@ func corruptLeafTerm(node QueryNode, idx *InvertedIndex) (corrupt, leaf bool) {
 		if n.Deferred {
 			return false, true
 		}
-		return prefixTouchesCorruptTerm(n.Prefix, idx), true
+		if prefixTouchesCorruptTerm(n.Prefix, idx) {
+			return true, true
+		}
+		// A prefix scan that walks past the last readable term of a broken
+		// node must parse the damaged entry to learn the term no longer
+		// matches, so it fails too (fts4record 1.5.2).
+		return prefixTouchesCorruptAfter(n.Prefix, idx), true
 	case *PhraseNode:
 		return phraseTouchesCorruptTerm(n.Terms, n.Deferred, idx), true
 	}
@@ -121,6 +127,15 @@ func corruptQueryChildren(node QueryNode, idx *InvertedIndex) bool {
 // corrupt term.
 func corruptChildren(l, r QueryNode, idx *InvertedIndex) bool {
 	return queryReferencesCorruptTerm(l, idx) || queryReferencesCorruptTerm(r, idx)
+}
+
+// prefixTouchesCorruptAfter reports whether a prefix scan must advance past
+// the last term a broken node could read: it does when that term still
+// carries the prefix (an exact-term query never walks past its own entry).
+func prefixTouchesCorruptAfter(prefix string, idx *InvertedIndex) bool {
+	term := idx.corruptAfterTerm
+	return term != "" && len(term) >= len(prefix) &&
+		strings.EqualFold(term[:len(prefix)], prefix)
 }
 
 // prefixTouchesCorruptTerm reports whether any corrupt term starts with the
