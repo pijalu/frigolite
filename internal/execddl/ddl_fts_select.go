@@ -91,6 +91,16 @@ func (e *DDLExecutor) execFTSSelect(s *sql.SelectStmt, tableEntry *schema.Entry,
 	columns := e.ctx.BuildColumnNames(s.Columns, colDefs, s)
 	result := &Result{Columns: columns, Rows: allRows}
 
+	// An FTS virtual-table scan does not consume an explicit rowid ORDER BY:
+	// SQLite's xBestIndex would drive the cursor in the requested direction,
+	// but Frigolite leaves that to the comparator sorter. FTS4 order=desc
+	// makes the natural scan descend, so the generic rowid-order shortcut
+	// would emit ASC/DESC swapped. Mark the rows unordered for any explicit
+	// ORDER BY so FinalizeSelectResult applies the comparator sort.
+	if len(s.OrderBy) > 0 {
+		result.RowsInBranchOrder = true
+	}
+
 	// Apply DISTINCT, ORDER BY, LIMIT
 	return e.ctx.FinalizeSelectResult(result, s, allRowMaps)
 }

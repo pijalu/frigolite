@@ -3532,3 +3532,16 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   file, and the next resize is refused by the `fileSize > 0`
   `BTS_PAGESIZE_FIXED` proxy. Mirror SQLite: update only the cached header/page
   bytes and leave the file at zero bytes until the first schema write.
+- FTS4 `order=desc` makes the virtual-table scan descend. An explicit
+  `ORDER BY rowid` must not be treated as a delivered ascending table scan:
+  either xBestIndex drives the cursor (SQLite) or the generic comparator
+  sorter must apply (Frigolite). Mark FTS results unordered for any ORDER BY
+  so ASC/DESC are not swapped.
+- FTS3 `matchinfo` local hits are gated by the expression ITERATOR position,
+  not by the AND/NEAR branch's logical truth. `fts3ExprLHitGather` descends
+  only nodes with `bEof==0 && iDocid==current`; an unmatched AND branch
+  leaves every phrase in it with zero local 'x'/'y'/'b' hits. But when one
+  operand is entirely deferred, `fts3EvalNextRow` advances only the
+  non-deferred operand and copies its docid to the gate: the gate still
+  visits that row even if the deferred side proves false. Zero the deferred
+  phrase's poslist, not its non-deferred sibling's hits.

@@ -246,17 +246,42 @@ Plan:
 
 Evidence:
 
-- `testgen/fts3sort`: generated `ORDER BY rowid ASC` returns descending
-  docids; sqlite3 returns ascending.
-- `testgen/fts3matchinfo`: phrase/occurrence counters wrong.
+- `testgen/fts3sort`: `fts4(order=desc)` scans naturally descend. For
+  `ORDER BY rowid`, `emitIndexOrderedRows` assumes an ascending plain scan and
+  reverses on DESC, so explicit ASC/DESC directions come out swapped.
+  sqlite3's FTS xBestIndex consumes a rowid ORDER BY and drives the cursor in
+  the requested direction; Frigolite's FTS module does not consume it, so the
+  generic comparator sorter must remain responsible.
+- `testgen/fts3matchinfo`: for `a OR (a AND b)`, phrases inside the unmatched
+  AND branch must report zero local 'y'/'b' hits. Oracle rows 7/10 are
+  `y=[2 1 0 0 .../1 3 0 0]`, `b=[3 0 0 .../3 0 0]`. Frigolite reports the
+  duplicate `a` phrase's own occurrences because `MatchInfoX/Y` ignore the
+  phrase's AND/NEAR gate.
 
 Plan:
 
-1. Separate engine failures from generated query construction by native pins.
-2. Inspect FTS3 MATCH scan and `matchinfo('y'/'b')` counter derivation.
-3. Preserve explicit ORDER BY on MATCH scans; correct phrase/occurrence
-   counters per SQLite `fts3.c` semantics.
-4. Verify `fts3matchinfo`, `fts3sort`; keep stale-green `fts3b` unchanged.
+1. Native RED pins for `fts4(order=desc)` rowid ordering and oracle-verified
+   matchinfo rows 7/10.
+2. Mark FTS SELECT results as branch-ordered when an ORDER BY is present, so
+   `rowsInRowidOrder` cannot claim a non-existent ascending table-scan order;
+   the comparator sorter then applies the explicit direction.
+3. Gate local `MatchInfoX`/`MatchInfoY` counts on the phrase's enclosing
+   AND/NEAR node matching the current row, mirroring `fts3ExprLHitGather` and
+   the unmatched-AND poslist invalidation.
+4. Verify native pins, generated `fts3sort`/`fts3matchinfo`, full gate, harness
+   leaf diff. Keep stale-green `fts3b` unchanged.
+
+Resolution (2026-11-30):
+
+1. `execFTSSelect` marks rows unordered when an ORDER BY is present; the
+   generic comparator sorter now applies the explicit rowid direction.
+2. `MatchInfoX/Y` use `localMatchInfoCounts`, which gates local hits on the
+   enclosing expression iterator reaching the row. Ordinary unmatched AND
+   branches report zero; an entirely deferred operand lets the non-deferred
+   sibling drive the gate iterator, and only the deferred phrase's poslist is
+   zeroed. This keeps `fts3defer2 2.2.3` green.
+3. Matchinfo statistics moved from the oversized `fts3_tail3.go` into
+   `fts3_matchinfo_stats.go`; no behavior change, quality gate clean.
 
 ### WP5 — Defensive shadow-table guard (P1)
 

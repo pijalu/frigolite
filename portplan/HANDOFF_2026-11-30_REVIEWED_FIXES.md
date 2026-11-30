@@ -3,10 +3,11 @@
 ## State
 
 - Active goal: `daring.elk`.
-- Todo `t4` in progress: backup exact arm + in-memory restart.
-- HEAD at last commit: `ae7667eb4`; WP1 committed as `40944260b`.
+- Todo `t6` in progress: WP4 FTS3 ordering/matchinfo (implemented; final
+  verification and commit pending).
+- HEAD at last commit: `156026345`; WP1–WP3 committed.
 - Plan: `portplan/PLAN_2026-11-30_REVIEWED_FIXES.md`.
-- WP2/WP2b engine changes are implemented but not yet committed.
+- WP4 engine changes and native pins are implemented but not yet committed.
 
 ## Evidence carried from review
 
@@ -107,11 +108,33 @@
   `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; run dir
   `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-shards.Z5hNPo`.
 
+## WP4 state (2026-11-30, implemented)
+
+- `execFTSSelect` marks FTS results unordered for any ORDER BY. The generic
+  comparator sorter now applies the explicit rowid direction; FTS4
+  `order=desc` no longer swaps ASC/DESC.
+- `MatchInfoX/Y` gate local hits through `localMatchInfoCounts`. The gate is
+  an expression-iterator visit, not logical truth: ordinary unmatched AND
+  branches zero every phrase in the branch; a fully deferred operand lets
+  the other operand drive the iterator, preserving `fts3defer2 2.2.3`.
+- Native pins: `frigolite_fts3_order_matchinfo_test.go` (rowid order and
+  oracle-verified `a OR (a AND b)` counters).
+- Matchinfo statistics were split into `internal/fts/fts3_matchinfo_stats.go`
+  to satisfy the hard 1000-line quality gate; no behavior change.
+- Targeted generated `fts3sort`/`fts3matchinfo` green. Regression pins
+  `TestFTS3DeferredMatchAfterSegmentCorruption` and
+  `TestFTS3DeferredPartialStatsAfterSegmentCorruption` remain green.
+- Full split gate green: `FRIGOLITE_TEST=__none__ go test ./... -count=1`,
+  `go test -run TestSOLID_ ./... -count=1`.
+- Quality gate: staticcheck/gocyclo green; gocognit emitted only its known
+  unresolved-recursion note. Sharded harness split into 0..7 and 8..15:
+  `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; combined leaves
+  at `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-wp4-combined.Wv3scO`.
+
 ## Restart point
 
-1. Commit WP3 as its own pragma/pager unit.
-2. Start `t6`: FTS3 ordering/matchinfo; then `t7` shadow guard and remaining
-   converter/DDL/planner packages in plan order.
+1. WP4 is committed as its own FTS unit; resume at `t7`.
+2. Start `t7` shadow guard, then converter/DDL/planner packages in plan order.
 
 ## Decisions
 
