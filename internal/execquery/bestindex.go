@@ -92,6 +92,13 @@ func (e *SelectEngine) bestIndexScoreRefs(refs []indexedRef, tableName string, r
 		if ref.op == "=" || ref.op == "==" {
 			if selectivity, ok := e.stat1EqualitySelectivity(ref); ok {
 				ref.selectivity = selectivity
+			} else if ref.selectivity <= 0 {
+				// No sqlite_stat1 row for this index: fall back to SQLite's
+				// "10 rows per key value over a 1000-row-minimum table"
+				// assumption (build.c sqlite3DefaultRowEst), which is what
+				// makes an ANALYZEd index
+				// (sqlite_stat1 rows-per-value) actually win the comparison.
+				ref.selectivity = defaultEqualitySelectivity(rowCount)
 			}
 		}
 		if selectivity, ok, err := e.stat4RangeSelectivity(ref, refs, tableName); err != nil {

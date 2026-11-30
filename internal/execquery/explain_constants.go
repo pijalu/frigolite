@@ -57,7 +57,7 @@ func (e *SelectEngine) emitExplainExprRows(prog *explainProgram, expr sql.Expr, 
 			prog.emit("Column", 0, 0, 2, e.explainColumnDefault(v, ctx.tables), 0, "r[2]=cursor 0 column "+v.Name)
 		}
 	case *sql.FuncCall:
-		for _, arg := range v.Args {
+		for _, arg := range explainCodedArgs(v.Name, v.Args) {
 			e.emitExplainExprRows(prog, arg, ctx)
 		}
 		if !e.explainOpcodeFunctionName(v.Name) {
@@ -68,16 +68,35 @@ func (e *SelectEngine) emitExplainExprRows(prog *explainProgram, expr sql.Expr, 
 	}
 }
 
+// explainCodedArgs returns the argument expressions whose code reaches the
+// VDBE for one function call. likely()/unlikely()/likelihood() are inline
+// no-ops (func.c INLINE_FUNC with INLINEFUNC_unlikely; expr.c
+// exprCodeInlineFunction's default branch codes ONLY pFarg->a[0]): the
+// probability argument is folded into a resolve-time constant and the call
+// itself emits no opcode, so EXPLAIN of `SELECT unlikely(X)` is identical to
+// EXPLAIN of `SELECT X` (func3-5.20/5.39/5.59; verified against sqlite3 3.54).
+func explainCodedArgs(name string, args []sql.Expr) []sql.Expr {
+	switch strings.ToLower(name) {
+	case "likely", "unlikely", "likelihood":
+		if len(args) > 0 {
+			return args[:1]
+		}
+		return nil
+	}
+	return args
+}
+
 // explainOpcodeFunctionName reports names C compiles without OP_Function:
-// aggregates use AggStep/AggFinal, and COALESCE/IFNULL/NULLIF compile as
-// NotNull/String8 jump sequences. JSON's nested scalar calls do use
-// OP_Function, which is what indexexpr3's do_hasfunction_test counts.
+// aggregates use AggStep/AggFinal, COALESCE/IFNULL/NULLIF compile as
+// NotNull/String8 jump sequences, and the likely() family codes only its
+// first argument. JSON's nested scalar calls do use OP_Function, which is
+// what indexexpr3's do_hasfunction_test counts.
 func (e *SelectEngine) explainOpcodeFunctionName(name string) bool {
 	if e.isAggregateFuncCallName(name) {
 		return true
 	}
 	switch strings.ToLower(name) {
-	case "coalesce", "ifnull", "nullif":
+	case "coalesce", "ifnull", "nullif", "likely", "unlikely", "likelihood":
 		return true
 	}
 	return false

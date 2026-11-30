@@ -198,7 +198,9 @@ func (e *SelectEngine) tableRowCount(tableName string) int64 {
 
 // estimateSelectivity returns an estimated selectivity (0-1) for a simple
 // comparison on an indexed column, based on the constant and operator.
-// This is a rough heuristic; a full optimizer would use ANALYZE statistics.
+// This is a rough heuristic used when neither sqlite_stat1 nor sqlite_stat4
+// holds evidence for the index; the equality default is the no-stat case of
+// defaultEqualitySelectivity (see there for the row-count floor).
 func estimateSelectivity(constant interface{}, op string) float64 {
 	f := float64(0)
 	switch v := constant.(type) {
@@ -209,7 +211,7 @@ func estimateSelectivity(constant interface{}, op string) float64 {
 	}
 	switch op {
 	case "=":
-		return 0.00001
+		return defaultEqualitySelectivity(defaultStat1RowCount)
 	case "BETWEEN":
 		// f is the range width (Y - X). For BETWEEN outside the
 		// likely data domain (both high bound low OR low bound high)
