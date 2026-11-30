@@ -159,7 +159,10 @@ func (e *SelectEngine) joinBaseOrderIndexWalk(s *sql.SelectStmt, bs sql.SelectSt
 	}
 	defer idxTree.Close()
 	entries := countIndexEntries(run, idxTree)
-	cursor, ok := run.position(idxTree)
+	cursor, ok, posErr := run.position(idxTree)
+	if posErr != nil {
+		return nil, nil, false, posErr
+	}
 	if !ok {
 		return [][]interface{}{}, nil, true, nil
 	}
@@ -257,7 +260,7 @@ func (e *SelectEngine) joinBaseWalkIndexCandidate(entry *schema.Entry, tableEntr
 // (the unconstrained loop visits every entry; each visit is one OP_Next
 // advance after the first).
 func countIndexEntries(run *indexSeekRun, tree *btree.BTree) int {
-	cursor, ok := run.position(tree)
+	cursor, ok, _ := run.position(tree)
 	if !ok {
 		return 0
 	}

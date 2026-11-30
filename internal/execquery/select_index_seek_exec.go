@@ -76,7 +76,10 @@ func (e *SelectEngine) selectIndexSeekRows(s *sql.SelectStmt, tableEntry *schema
 	// prefix starts at the index's first entry (OP_Rewind), which the
 	// counter does not track.
 	e.countIndexSeekProbe(run)
-	cursor, ok := run.position(idxTree)
+	cursor, ok, err := run.position(idxTree)
+	if err != nil {
+		return nil, nil, true, err
+	}
 	if !ok {
 		return [][]interface{}{}, nil, true, nil
 	}
@@ -286,43 +289,51 @@ func (r *indexSeekRun) boundProbe(val interface{}) *btree.UnpackedIndexKey {
 
 // position opens a cursor on the seek's first candidate entry. ok=false with
 // a nil error means the tree holds no candidate at all (an empty result, not
-// a fallback).
-func (r *indexSeekRun) position(tree *btree.BTree) (*btree.Cursor, bool) {
+// a fallback); a non-nil error is a corrupt-image read that must reach the
+// statement as SQLITE_CORRUPT (a seek into a damaged index page is not an
+// empty result).
+func (r *indexSeekRun) position(tree *btree.BTree) (*btree.Cursor, bool, error) {
 	if r.startProbe != nil {
 		return r.seekLowerBound(tree, r.startProbe, r.startStrict)
 	}
 	if r.eqProbe != nil {
 		cursor, err := tree.OpenCursorAtRoot()
 		if err != nil {
-			return nil, false
+			return nil, false, nil
 		}
 		found, err := cursor.SeekIndexKey(r.eqProbe)
-		if err != nil || !found {
-			return nil, false
+		if err != nil {
+			return nil, false, err
 		}
-		return cursor, true
+		if !found {
+			return nil, false, nil
+		}
+		return cursor, true, nil
 	}
 	// No bound at all: the range starts at the index's first entry (a
 	// prefix-less upper-bounded range, e.g. "b < ?").
 	cursor, err := tree.OpenCursor()
 	if err != nil {
-		return nil, false
+		return nil, false, nil
 	}
-	return cursor, true
+	return cursor, true, nil
 }
 
 // seekLowerBound positions a fresh cursor at the first entry whose probed
 // key fields are >= the probe (or > it when strict).
-func (r *indexSeekRun) seekLowerBound(tree *btree.BTree, probe *btree.UnpackedIndexKey, strict bool) (*btree.Cursor, bool) {
+func (r *indexSeekRun) seekLowerBound(tree *btree.BTree, probe *btree.UnpackedIndexKey, strict bool) (*btree.Cursor, bool, error) {
 	cursor, err := tree.OpenCursorAtRoot()
 	if err != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	found, err := cursor.SeekIndexLowerBound(probe, strict)
-	if err != nil || !found {
-		return nil, false
+	if err != nil {
+		return nil, false, err
 	}
-	return cursor, true
+	if !found {
+		return nil, false, nil
+	}
+	return cursor, true, nil
 }
 
 // entryInRange reports whether the entry at the cursor's position still lies
