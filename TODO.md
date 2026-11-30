@@ -1,7 +1,8 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: reviewed-fix backlog active — WP1–WP5 and WP7
-> complete; next: WP6 corrupt-image detection / WP8 DDL/state packages.
+> Current mid-unit detail: reviewed-fix backlog active — WP1–WP5, WP7, and
+> WP8 (schema/schema2, altertab3, altercorrupt, journal2, jrnlmode) complete;
+> next: WP8 `altercol` atomicity, then WP9 planner/QPN residue.
 > Fresh status review: testgen 1033 pass / 40 fail / 290 skip, no flips.
 > Sharded JSON gate after WP5 `current=1008 baseline=1028 NEW=0 GONE=20`.
 > **[portplan/PLAN_2026-11-30_REVIEWED_FIXES.md](portplan/PLAN_2026-11-30_REVIEWED_FIXES.md)**

@@ -409,6 +409,16 @@ func (p *Pager) openRollbackJournalLocked() error {
 	if jpath == "" {
 		return nil
 	}
+	if p.journalFile != nil {
+		// TRUNCATE/PERSIST keep the sidecar fd open across COMMITs
+		// (finalizeJournal{Truncate,Persist}Locked only truncate/zero it);
+		// C's pager_end_transaction keeps the fd for those modes. A later
+		// transaction reuses it and writes a fresh header via
+		// initJournalEpochLocked WITHOUT a second xOpen syscall —
+		// journal2-1.3's oracle oplog for a second INSERT in truncate mode
+		// is empty, not another "xOpen test.db-journal".
+		return p.initJournalEpochLocked()
+	}
 	if err := p.openJournalFileLocked(jpath, mode); err != nil {
 		return err
 	}
@@ -643,6 +653,7 @@ func (p *Pager) finalizeRollbackJournalLockedMulti(multiDB bool) error {
 	// must record fresh before-images AND a fresh header — writeJournalHdr
 	// reseeds cksumInit and dbOrigSize per epoch, pager.c writeJournalHdr).
 	p.resetJournalPagesLocked()
+	wasLive := p.journalEpochLive
 	p.journalEpochLive = false
 	mode := p.journalMode
 	if mode == "" {
@@ -655,6 +666,16 @@ func (p *Pager) finalizeRollbackJournalLockedMulti(multiDB bool) error {
 	case "truncate":
 		return p.finalizeJournalTruncateLocked(jpath)
 	case "persist":
+		// C zeroJournalHdr (pager.c:1386) guards its zeroing on journalOff,
+		// and pager_end_transaction (pager.c:2092) resets journalOff = 0
+		// after each COMMIT. wasLive is that guard: an already-finalized
+		// PERSIST journal (no records this transaction) must not be
+		// re-zeroed — the 28-byte zero write would grow a truncated 0-byte
+		// journal back to 28 bytes on every no-dirty COMMIT
+		// (jrnlmode-2.4: a read leaves size 0, not 28).
+		if !wasLive {
+			return nil
+		}
 		return p.finalizeJournalPersistLocked(jpath, multiDB)
 	}
 	return nil

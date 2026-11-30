@@ -184,14 +184,27 @@
   identical spans across AST/token paths. Native pin
   `frigolite_wp8_rename_pin_test.go` plus `altertab`, `altertab2`,
   `altertab3` green.
-- Still failing: `altercol` 23.13 (failed rename leaves partial trigger
-  rewrite), `altercorrupt` (corrupt error text), `journal2`/`jrnlmode`
-  (journal file lifecycle).
+- `altercorrupt` green: the file-format header byte is cast before
+  validation (`72347ba4d`), so a corrupted-header image reports SQLite's
+  `database disk image is malformed` instead of `unsupported file format`.
+- `journal2`/`jrnlmode` fixed in engine (journal lifecycle):
+  `openRollbackJournalLocked` reuses the still-open journal fd for
+  TRUNCATE/PERSIST (no second `xOpen`; journal2-1.3) and
+  `finalizeRollbackJournalLockedMulti` skips PERSIST re-zeroing when the
+  epoch is not live (mirrors C's `journalOff` guard in `zeroJournalHdr`;
+  jrnlmode-2.4). `flushEmptyDirtyJournalLocked` also gates on
+  `journalEpochLive`. Native pins `TestNativeJournalTruncateReuse` and
+  `TestNativeJournalPersistSize` (`frigolite_wp8_journal_pin_test.go`);
+  16 rollback-journal/pager testgen families green; full harness
+  `NEW=0 STOCHASTIC=0` (resetdb-300 baseline flake observed once in
+  5 isolated runs, unrelated WAL leaf).
+- Still failing: `altercol` 23.13 (failed `ALTER ... RENAME COLUMN` leaves a
+  partial trigger rewrite; ALTER must be atomic).
 
 ## Restart point
 
-1. WP8 is in progress; resume with `altercol` atomicity, then corrupt error
-   text, then journal lifecycle.
+1. WP8 is in progress; resume with `altercol` atomicity (23.10–23.13 sequence,
+   native pin vs oracle).
 2. WP9 planner/QPN residue follows WP8.
 
 ## Decisions

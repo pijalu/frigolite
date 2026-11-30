@@ -348,6 +348,16 @@ appending.
   from a restored -shm must also verify the WAL file can hold MxFrame
   frames (a snapshot pair can pair a wal-index with a restarted WAL); a
   zeroed page 1 with numPages>0 is genuinely corrupt.
+  - **Rollback-journal fd lifecycle (TRUNCATE/PERSIST)**: SQLite keeps the
+    journal fd open across COMMITs and reuses it — `pager_end_transaction`
+    only closes/unlinks in DELETE mode. Our pager must NOT re-open (and must
+    not fire a second `xOpen`) for a later transaction; write a fresh epoch
+    header over the existing fd instead (journal2-1.3's oracle oplog for a
+    second INSERT is empty). `zeroJournalHdr` guards its PERSIST re-zeroing
+    on `journalOff`, which `pager_end_transaction` resets to 0 — the analog
+    is a *live epoch* flag, not an append-offset sentinel (a post-finalize
+    offset of one sector made `!= 0` always true, so a no-dirty COMMIT from
+    a read re-zeroed a truncated journal back to 28 bytes; jrnlmode-2.4).
 
 **B-trees / storage**:
 - WITHOUT ROWID table btrees are INDEX btrees: DML scans use index

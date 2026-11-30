@@ -11,7 +11,7 @@ import "github.com/pijalu/frigolite/internal/quota"
 // no dirty pages. TRUNCATE and DELETE need no work here: TRUNCATE already
 // finalised at the previous COMMIT and DELETE unlinked its journal.
 func (p *Pager) flushEmptyDirtyJournalLocked(superJournal string) error {
-	if p.journalFile != nil && p.journalMode == "persist" {
+	if p.journalFile != nil && p.journalMode == "persist" && p.journalEpochLive {
 		return p.finalizeRollbackJournalLockedMulti(superJournal != "")
 	}
 	return nil
