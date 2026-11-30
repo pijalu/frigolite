@@ -183,6 +183,16 @@ type Engine struct {
 	// fail the rebuild, alter3 7.x).
 	triggersSuppressed bool
 
+	// ftsReloadSuppressed disables the post-write FTS index reload
+	// (execAfterWrite) for DML executed through this engine. The logical
+	// backup/VACUUM rebuild sets it while it copies a vtab's SHADOW tables row
+	// by row: each copied row would otherwise re-read the whole %_content
+	// shadow (ReloadFTSIndex) — O(docs) per row, O(n^2) per table (fts3b).
+	// SQLite copies pages (vacuum.c sqlite3BtreeCopyFile), so its index and
+	// content cannot drift mid-copy; the equivalent here is one reload per FTS
+	// table after every shadow row is in place.
+	ftsReloadSuppressed bool
+
 	// Multi-database support
 	databases map[string]*DatabaseContext // schema_name -> context (upper-cased key)
 	dbList    []*DatabaseContext          // attached databases in ATTACH order (main first)

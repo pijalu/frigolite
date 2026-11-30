@@ -122,6 +122,32 @@ func PrefixCompressedAppendSize(prevTerm, zTerm string, nDoclist int) int {
 // The reader is deliberately permissive about doclist *content* (SQLite's
 // fts3SegReaderNext validates the doclist framing and only requires the last
 // byte to be 0 when the doclist is consumed); the term framing
+// postingCompare orders postings the way SQLite writes doclists — by docid,
+// then column, then position (fts3_write.c fts3PutDeltaVarint; sortPostings
+// applies the same order to a term's list). Delete markers carry column -1, so
+// they precede the same document's real postings.
+func postingCompare(a, b Posting) int {
+	if a.DocID != b.DocID {
+		if a.DocID < b.DocID {
+			return -1
+		}
+		return 1
+	}
+	if a.Column != b.Column {
+		if a.Column < b.Column {
+			return -1
+		}
+		return 1
+	}
+	if a.Position != b.Position {
+		if a.Position < b.Position {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 // MergeFrom additively merges another index's loaded postings into idx: every
 // posting of other is re-registered (addPosting's exact-triple dedupe keeps
 // shared postings single), documents referenced by any posting become visible,
@@ -133,9 +159,7 @@ func PrefixCompressedAppendSize(prevTerm, zTerm string, nDoclist int) int {
 // FTS3Table.LoadSegmentsPerLanguage).
 func (idx *InvertedIndex) MergeFrom(other *InvertedIndex) {
 	for term, postings := range other.index {
-		for _, p := range postings {
-			idx.addPosting(term, p.DocID, p.Column, p.Position)
-		}
+		idx.mergePostings(term, postings)
 	}
 	if other.corruptAfterTerm != "" &&
 		(idx.corruptAfterTerm == "" || other.corruptAfterTerm < idx.corruptAfterTerm) {
@@ -150,6 +174,49 @@ func (idx *InvertedIndex) MergeFrom(other *InvertedIndex) {
 	if other.auxCorrupt {
 		idx.auxCorrupt = true
 	}
+}
+
+// mergePostings unions one term's posting list into idx's list for that term.
+// Both lists are ordered by (docid, column, position), so a single walk skips
+// the exact duplicates addPosting's per-posting scan would find. Calling
+// addPosting once per posting made a segment merge quadratic in the
+// posting-list length (fts3b: 10k docs sharing the same 109 terms, ~32s in
+// addPosting alone). An incoming list that is not ordered — never produced by
+// the writers below, but defensively tolerated — falls back to the scanning
+// path so the dedupe stays exact.
+func (idx *InvertedIndex) mergePostings(term string, incoming []Posting) {
+	existing := idx.index[term]
+	if len(existing) == 0 || !sort.SliceIsSorted(incoming, func(i, j int) bool {
+		return postingCompare(incoming[i], incoming[j]) < 0
+	}) {
+		for _, p := range incoming {
+			idx.addPosting(term, p.DocID, p.Column, p.Position)
+		}
+		return
+	}
+	merged := make([]Posting, 0, len(existing)+len(incoming))
+	i, j := 0, 0
+	for i < len(existing) && j < len(incoming) {
+		switch cmp := postingCompare(existing[i], incoming[j]); {
+		case cmp < 0:
+			merged = append(merged, existing[i])
+			i++
+		case cmp > 0:
+			merged = append(merged, incoming[j])
+			j++
+		default: // identical (docid, column, position): keep one
+			merged = append(merged, existing[i])
+			i++
+			j++
+		}
+	}
+	merged = append(merged, existing[i:]...)
+	merged = append(merged, incoming[j:]...)
+	idx.index[term] = merged
+	for _, p := range incoming {
+		idx.notePostingDoc(p.DocID)
+	}
+	idx.invalidateDeferredCaches()
 }
 
 // (prefix/suffix/doclist length) must be structurally valid or the segment is
@@ -725,27 +792,42 @@ func (sc *doclistScanner) flushDoc() {
 // addPosting records one (term, docid, column, position) hit in the index,
 // skipping a hit already present (the same segment data may be loaded from
 // both %_content and %_segments for an FTS4 table).
+//
+// The list is kept ordered by (docid, column, position), which is the order
+// SQLite writes doclists in, so the append case is O(1) and an out-of-order
+// posting is located by binary search instead of scanning the whole list: the
+// per-posting scan made a segment load quadratic in the posting-list length
+// (fts3b: 10k docs sharing the same 109 terms — 32s of addPosting scanning).
 func (idx *InvertedIndex) addPosting(term string, docID int64, col, pos int) {
-	for _, p := range idx.index[term] {
-		if p.DocID == docID && p.Column == col && p.Position == pos {
-			return
+	posting := Posting{DocID: docID, Column: col, Position: pos}
+	list := idx.index[term]
+	if n := len(list); n > 0 && postingCompare(list[n-1], posting) >= 0 {
+		at := sort.Search(n, func(k int) bool { return postingCompare(list[k], posting) >= 0 })
+		if at < n && postingCompare(list[at], posting) == 0 {
+			return // exact triple already present
 		}
+		list = append(list, Posting{})
+		copy(list[at+1:], list[at:])
+		list[at] = posting
+		idx.index[term] = list
+	} else {
+		idx.index[term] = append(list, posting)
 	}
-	idx.index[term] = append(idx.index[term], Posting{
-		DocID:    docID,
-		Column:   col,
-		Position: pos,
-	})
 	idx.invalidateDeferredCaches()
-	// Ensure the document is registered (even with no content columns) so
-	// docid lookups and rowid scans see it. The engine's SELECT reads FTS
-	// rows through the in-memory store; for a real-SQLite FTS3 table there is
-	// no content to recover, so columns are empty strings.
-	if _, ok := idx.docs[docID]; !ok {
-		idx.docs[docID] = &Document{DocID: docID, Columns: nil}
-		if docID >= idx.nextID {
-			idx.nextID = docID + 1
-		}
+	idx.notePostingDoc(docID)
+}
+
+// notePostingDoc registers a document referenced by a posting (even with no
+// content columns) so docid lookups and rowid scans see it. The engine's
+// SELECT reads FTS rows through the in-memory store; for a real-SQLite FTS3
+// table there is no content to recover, so columns are empty strings.
+func (idx *InvertedIndex) notePostingDoc(docID int64) {
+	if _, ok := idx.docs[docID]; ok {
+		return
+	}
+	idx.docs[docID] = &Document{DocID: docID, Columns: nil}
+	if docID >= idx.nextID {
+		idx.nextID = docID + 1
 	}
 }
 

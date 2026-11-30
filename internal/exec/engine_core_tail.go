@@ -631,6 +631,20 @@ func (e *Engine) TriggersSuppressed() bool {
 	return e.triggersSuppressed
 }
 
+// SetFTSReloadSuppressed turns the post-write FTS index reload on or off for
+// DML executed through this engine (see the ftsReloadSuppressed field
+// comment). The caller performs one reload per FTS table when the batch of
+// shadow-table writes is complete.
+func (e *Engine) SetFTSReloadSuppressed(v bool) {
+	e.ftsReloadSuppressed = v
+}
+
+// FTSReloadSuppressed reports whether the post-write FTS index reload is
+// currently suppressed (see SetFTSReloadSuppressed).
+func (e *Engine) FTSReloadSuppressed() bool {
+	return e.ftsReloadSuppressed
+}
+
 // StmtShapeStable reports whether the statement about to execute carries a
 // template-stable AST pointer (setStmtShapeStable). Exposed to the DML
 // executor so its per-statement verdict memos can gate on pointer identity
@@ -907,7 +921,7 @@ func (e *Engine) execAfterWrite(stmt sql.Stmt, res *Result, isDML bool) *Result 
 	// execDepthLeave runs after Exec returns) — equivalent to the original
 	// post-leave depth==0 check.
 	if isDML && res != nil && res.Error == nil && !e.tx.inFTSFlush && e.tx.execDepth == 1 {
-		if owner := e.stmtFTSShadowOwner(stmt); owner != "" {
+		if owner := e.stmtFTSShadowOwner(stmt); owner != "" && !e.ftsReloadSuppressed {
 			e.ReloadFTSIndex(owner)
 		}
 	}

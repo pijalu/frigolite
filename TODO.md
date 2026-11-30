@@ -1,23 +1,35 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: **reviewed-fix backlog COMPLETE** — WP1–WP9 all
-> closed (UPSERT/WR identity, backup arm, page-size resize, FTS3 ORDER
-> BY/matchinfo, defensive shadow guard, corrupt-image detection, converter
-> artifacts, DDL/state, planner/QPN).
-> Final verification (HEAD `5bb401655`): `FRIGOLITE_TEST=__none__ go test ./...`
-> green; `TestSOLID_` green; full testgen sweep green except the pre-existing
-> `affinity2`/`dbpage`/`rtree1` failures (reproduced at base `260463990`);
-> 24-shard JSON gate `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26`.
-> Remaining known residue: `fts3b` (single-window timeout, pre-existing O(n²)
-> content rebuild). Next session: pick a fresh slice from the residue census.
+> Current mid-unit detail: **residue slice 1 COMPLETE — fts3b VACUUM reload**
+> The reviewed-fix backlog is closed (WP1–WP9). This session removed the two
+> quadratic shapes that kept `testgen/fts3b` from finishing in a tool window:
+> (1) the logical backup/VACUUM rebuild reloaded the whole FTS `%_content`
+> shadow after EVERY copied shadow row (`execAfterWrite` → `ReloadFTSIndex`);
+> it is now suppressed for the copy (`SetFTSReloadSuppressed`) and run once per
+> FTS table afterwards; (2) inside that single reload, `addPosting`'s duplicate
+> check scanned the whole posting list — lists are now kept ordered by
+> (docid, column, position) with a binary-search insert, and `MergeFrom` merges
+> two ordered lists.
+> Measured: 10k-doc VACUUM — pre-fix ~30 min (extrapolated), 10k rows 37.3s
+> after fix (1), **1.67s** after (2). `testgen/fts3b` 3.48s green (was >150s
+> timeout); all `fts3*`/`fts4*`/`e_fts3` testgen packages green.
+> Verification: `go test ./...` exit 0; `TestSOLID_` exit 0; 24-shard JSON gate
+> `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26`.
+> Remaining residue (next slices): `affinity2-600` (function result affinity in
+> comparison probing), `rtree1-1100`, `dbpage` (expects "database disk image is
+> malformed") — all reproduced at base `260463990`.
 > **[portplan/PLAN_2026-11-30_REVIEWED_FIXES.md](portplan/PLAN_2026-11-30_REVIEWED_FIXES.md)**
 > (reviewed P0/P1/P2 fix order, per-unit plans and verification);
 > current handoff:
+> **[portplan/HANDOFF_2026-11-30_FTS_VACUUM_RELOAD.md](portplan/HANDOFF_2026-11-30_FTS_VACUUM_RELOAD.md)**
+> (residue slice 1: the two quadratic FTS reload sites, the measured before/
+> after, the pre-fix pin proof, and the remaining residue list);
+> previous handoff:
 > **[portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md](portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md)**
 > (§Final state: per-unit commits, gate numbers, the four semantic rules
 > established for writable_schema text, stat1 defaults, constraint
 > prerequisites/transitivity, and inline likely() family);
-> previous handoff:
+> then
 > **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
 > (index-leaf split-window buffer diet: insert 1.07× A/B, byte-identical,
 > gate NEW=0; residual insert gap ~3.8×; Lever A stays parked);

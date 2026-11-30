@@ -263,6 +263,15 @@ func (b *Backup) copyLocked() error {
 	prevSuppressed := b.dst.engine.TriggersSuppressed()
 	b.dst.engine.SetTriggersSuppressed(true)
 	defer b.dst.engine.SetTriggersSuppressed(prevSuppressed)
+	// The post-write FTS index reload re-reads the whole %_content shadow on
+	// every shadow-table write (execAfterWrite -> ReloadFTSIndex), i.e. O(docs)
+	// per copied row: O(n^2) over the copy. Suppress it for the copy and
+	// reload each FTS index exactly once at the end — the same final state, at
+	// O(docs) per table. SQLite needs no equivalent because it copies pages
+	// (vacuum.c sqlite3BtreeCopyFile), so its index and content never drift.
+	prevFTSReload := b.dst.engine.FTSReloadSuppressed()
+	b.dst.engine.SetFTSReloadSuppressed(true)
+	defer b.dst.engine.SetFTSReloadSuppressed(prevFTSReload)
 	srcEntries, err := srcCtx.Schema.GetEntries("")
 	if err != nil {
 		return err
@@ -294,7 +303,29 @@ func (b *Backup) copyLocked() error {
 	}
 	// Copy the sqlite_statN ANALYZE tables (their CREATE TABLE DDL is
 	// reserved, so create them via the engine's stat-table path).
-	return b.copyStatTables(srcEntries)
+	if err := b.copyStatTables(srcEntries); err != nil {
+		return err
+	}
+	b.reloadFTSAfterCopy()
+	return nil
+}
+
+// reloadFTSAfterCopy performs the single post-copy FTS index reload that the
+// suppressed per-write reloads (see SetFTSReloadSuppressed) would otherwise
+// have done after every shadow row. Every FTS table of the destination is
+// reloaded from its now-complete %_segdir/%_segments and %_content rows.
+func (b *Backup) reloadFTSAfterCopy() {
+	tables := b.dst.engine.FTSTables()
+	names := make([]string, 0, len(tables))
+	for _, t := range tables {
+		if t != nil {
+			names = append(names, t.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		b.dst.engine.ReloadFTSIndex(name)
+	}
 }
 
 // dropDestObjects drops the destination's triggers, views and tables so the

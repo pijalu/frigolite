@@ -3624,3 +3624,23 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   registers them with `INLINE_FUNC`/`INLINEFUNC_unlikely` and expr.c's
   `exprCodeInlineFunction` default branch codes ONLY the first argument, so
   EXPLAIN of `SELECT unlikely(X)` equals EXPLAIN of `SELECT X` (func3-5.39).
+- **A logical copy must not re-derive per-row state that SQLite gets for free
+  from page copies.** VACUUM/backup here recreates objects and copies rows, so
+  every copied shadow-table INSERT ran `execAfterWrite` →
+  `ReloadFTSIndex` → a full `%_content` rescan: O(docs) per row, O(n²) per FTS
+  table (fts3b needed ~30 min at 10k docs, so the package could never finish
+  in one tool window). The fix mirrors `TriggersSuppressed`: suppress the
+  reload for the copy (`SetFTSReloadSuppressed`) and reload each FTS index once
+  after the last shadow row. vacuum.c needs no equivalent because
+  `sqlite3BtreeCopyFile` copies pages, so index and content cannot drift.
+- **Posting lists are ordered, and the loaders may rely on it.** fts3 doclists
+  are written by docid, then column, then position (`fts3PutDeltaVarint`;
+  `sortPostings` re-applies it before a segment write). `addPosting`'s
+  duplicate check used to scan the whole list, which made a segment load
+  quadratic in the posting-list length (10k docs sharing 109 terms: 32s flat in
+  `addPosting`). Keeping the list ordered — O(1) append, binary-search insert
+  for the rare out-of-order posting — and merging two ordered lists in
+  `MergeFrom` instead of re-adding posting by posting makes the load linear
+  while preserving the exact (docid, column, position) dedupe. Pin the
+  invariant, not the timing: a sortedness/dedupe unit test plus a coarse
+  VACUUM tripwire is enough (pre-fix 4000-doc VACUUM 37.5s, post-fix 1.4s).
