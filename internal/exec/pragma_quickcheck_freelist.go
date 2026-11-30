@@ -25,8 +25,8 @@ import (
 // own row; the TCL flatten comparison renders the two forms identically.
 // The walk stops at the first invalid trunk (checkRef → break) but keeps
 // scanning leaves after a bad leaf, exactly like the C loop.
-func (e *Engine) checkFreelistCount(emit func(string)) string {
-	ctx, iPage, headerCount, ok := e.freelistHeaderState()
+func (e *Engine) checkFreelistCount(contexts []*DatabaseContext, emit func(string)) string {
+	ctx, iPage, headerCount, ok := e.freelistHeaderState(contexts)
 	if !ok {
 		return ""
 	}
@@ -42,11 +42,11 @@ func (e *Engine) checkFreelistCount(emit func(string)) string {
 // freelistHeaderState reads the header-declared freelist first-trunk page
 // and page count. ok is false when there is nothing to verify: no database,
 // no pager, a truncated header, or an all-zero freelist declaration.
-func (e *Engine) freelistHeaderState() (ctx *DatabaseContext, firstTrunk, count uint32, ok bool) {
-	if len(e.dbList) == 0 {
+func (e *Engine) freelistHeaderState(contexts []*DatabaseContext) (ctx *DatabaseContext, firstTrunk, count uint32, ok bool) {
+	if len(contexts) == 0 {
 		return nil, 0, 0, false
 	}
-	ctx = e.dbList[0]
+	ctx = contexts[0]
 	if ctx == nil || ctx.Pager == nil {
 		return nil, 0, 0, false
 	}

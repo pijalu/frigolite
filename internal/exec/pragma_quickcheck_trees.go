@@ -27,8 +27,8 @@ import (
 // first-reference semantics: the diagnostic names the original
 // pointer, not the duplicate (corrupt2-5.1 reports "Tree 2 page 2
 // cell 0" — the t1 reference, not the corrupted t2 reference).
-func (e *Engine) checkTreePage(emit func(string)) {
-	for _, ctx := range e.dbList {
+func (e *Engine) checkTreePage(contexts []*DatabaseContext, emit func(string)) {
+	for _, ctx := range contexts {
 		if ctx == nil || ctx.Pager == nil {
 			continue
 		}

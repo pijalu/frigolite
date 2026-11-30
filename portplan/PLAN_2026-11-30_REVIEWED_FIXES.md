@@ -177,20 +177,47 @@ Plan:
 
 Evidence:
 
-- `testgen/backup` fails with `wrong # of entries in index i1`.
-- Simple file→file and attached-memory native arms passed; exact
-  `backup-2.*` matrix arm not yet isolated.
+- `backup-2.*`: after backup into an ATTACHed database, `PRAGMA bak.integrity_check`
+  reports `wrong # of entries in index i1`; sqlite3 3.54 and a direct file
+  inspect both report `ok` with five table rows and five index entries.
+- Native repro: `db2` opens the source file, ATTACHes the destination as
+  `bak`, another connection writes the source schema; unqualified all-database
+  checks then see the second connection's stale main pager cache.
+- `internal/exec/pragma_integrity_index.go:109-121` and
+  `internal/exec/pragma_quickcheck.go:313-340` walk `e.dbList`/`e.databases`
+  for the unnamed argument; `internal/execpragma/execpragma.go:411-416` drops
+  `PragmaStmt.Schema` before calling `QuickCheckMode`. SQLite scopes
+  `PRAGMA bak.integrity_check` to the `bak` schema only.
 
 Plan:
 
-1. Enumerate failing leaf names from generated log; reproduce exact arm in a
-   native Go test using the same page size, journal mode, and source/dest
-   shapes.
-2. Compare post-backup btree/index page counts against sqlite3 fixture.
-3. If backup copies stale pages, fix cache/page-1 state synchronization.
-   If source index is malformed before backup, fix the originating DML path
-   and re-run WP1.
-4. Verify targeted backup package plus cross-engine file matrix.
+1. Native RED pin for the attached backup arm plus oracle proof.
+2. Carry `PragmaStmt.Schema` through `QuickCheckMode`; resolve it to one
+   `DatabaseContext` and pass that context list to every integrity_check walk
+   (structure, freelist, index counts, index shape, table presence).
+3. Qualify a table argument with the pragma's schema when present.
+4. Verify native pin, `backup`, integrity_check native pins, full gate.
+
+### WP2b — In-memory backup restart on source write (P0)
+
+Evidence:
+
+- `backup-10.2.5`: source `:memory:`, first `Step(50)=SQLITE_OK`, source
+  update, second `Step(50)` must again be `SQLITE_OK`; Frigolite returns
+  `SQLITE_DONE`.
+- sqlite3 backup.c attaches to the source pager: an in-memory commit calls
+  `sqlite3BackupRestart` (`pager.c:6488-6493`), resetting the next page to 1.
+- `frigolite_backup_step.go:stepRestartIfSourceChanged` only compares the
+  header change counter; `pragma_header.go:updateFileChangeCounter` skips
+  in-memory pagers, so no restart signal exists.
+
+Plan:
+
+1. Native RED pin reproducing the 1024-byte, 512-row memory-source backup.
+2. Add a pager commit/dirty generation and expose a read accessor.
+3. Capture it in `NewBackup`; on each step, restart only memory sources whose
+   generation advanced. File sources keep their existing header-counter beam.
+4. Verify native pin, generated `backup`, full gate, harness leaf diff.
 
 ### WP3 — PRAGMA page_size repeated empty-DB resize (P1)
 

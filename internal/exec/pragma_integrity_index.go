@@ -41,8 +41,8 @@ import (
 // both pragmas share the structural walk and the index entry-count
 // comparison, but quick_check skips the per-row index-presence pass
 // (pragma.c gates it behind !isQuick).
-func (e *Engine) QuickCheckMode(table string, quick bool) *execpragma.Result {
-	return pragmaResult(e.execQuickCheckMode(table, quick))
+func (e *Engine) QuickCheckMode(schema, table string, quick bool) *execpragma.Result {
+	return pragmaResult(e.execQuickCheckMode(schema, table, quick))
 }
 
 // integrityIndexTarget is one explicit index prepared for the integrity
@@ -61,15 +61,16 @@ type integrityIndexTarget struct {
 }
 
 // execQuickCheckMode is execQuickCheck with the quick/integrity mode.
-func (e *Engine) execQuickCheckMode(tableName string, quick bool) *Result {
+func (e *Engine) execQuickCheckMode(schemaName, tableName string, quick bool) *Result {
 	limit, arg := quickCheckParseArg(tableName)
+	contexts, filterName := e.quickCheckScope(schemaName, arg)
 
 	var rows [][]interface{}
 	colName := "integrity_check"
 	if early := e.quickCheckPreempt(colName); early != nil {
 		return early
 	}
-	if unknown := e.unknownIndexCollation(arg); unknown != "" {
+	if unknown := e.unknownIndexCollation(arg, contexts); unknown != "" {
 		return &Result{Error: fmt.Errorf("no such collation sequence: %s", unknown)}
 	}
 	emit := func(msg string) {
@@ -78,26 +79,26 @@ func (e *Engine) execQuickCheckMode(tableName string, quick bool) *Result {
 		}
 		rows = append(rows, []interface{}{msg})
 	}
-	if e.quickCheckFTSResult(arg, emit) {
+	if e.quickCheckFTSResult(filterName, emit) {
 		return &Result{Columns: []string{colName}, Rows: rows}
 	}
-	ok := e.btreeStructureOK()
+	ok := e.btreeStructureOK(contexts)
 	if !ok {
 		return &Result{Error: fmt.Errorf("database disk image is malformed")}
 	}
 	if arg == "" {
-		e.checkTreePage(emit)
+		e.checkTreePage(contexts, emit)
 	}
-	if msg := e.checkFreelistCount(emit); msg != "" {
+	if msg := e.checkFreelistCount(contexts, emit); msg != "" {
 		emit(msg)
 	}
-	if err := e.checkIndexKeyShape(); err != nil {
+	if err := e.checkIndexKeyShape(contexts); err != nil {
 		return &Result{Error: err}
 	}
 	// Index entry counts vs table row counts (both pragmas; pragma.c
 	// "Check that the indexes all have the right number of rows").
-	e.checkIndexEntryCounts(arg, emit)
-	e.quickCheckTables(arg, emit, quick)
+	e.checkIndexEntryCounts(contexts, filterName, emit)
+	e.quickCheckTables(contexts, filterName, emit, quick)
 
 	if len(rows) == 0 {
 		rows = append(rows, []interface{}{"ok"})
@@ -105,10 +106,20 @@ func (e *Engine) execQuickCheckMode(tableName string, quick bool) *Result {
 	return &Result{Columns: []string{colName}, Rows: rows}
 }
 
+// quickCheckScope resolves the pragma schema and qualifies a table argument
+// with it. An unqualified pragma keeps the table name as supplied.
+func (e *Engine) quickCheckScope(schemaName, arg string) ([]*DatabaseContext, string) {
+	contexts := e.quickCheckContexts(schemaName)
+	if schemaName == "" || arg == "" {
+		return contexts, arg
+	}
+	return contexts, schemaName + "." + arg
+}
+
 // checkIndexEntryCounts runs the entry-count comparison (pragma.c
 // integrityCheck phase 2) over every database (arg=="") or the one named
 // table, emitting "wrong # of entries in index %s" per mismatched index.
-func (e *Engine) checkIndexEntryCounts(arg string, emit func(string)) {
+func (e *Engine) checkIndexEntryCounts(contexts []*DatabaseContext, arg string, emit func(string)) {
 	if arg != "" {
 		te, ctx, err := e.findTable(arg)
 		if err != nil || te == nil || te.RootPage == 0 {
@@ -117,7 +128,7 @@ func (e *Engine) checkIndexEntryCounts(arg string, emit func(string)) {
 		e.checkTableIndexEntryCounts(ctx, te, emit)
 		return
 	}
-	for _, ctx := range e.dbList {
+	for _, ctx := range contexts {
 		e.checkDatabaseIndexEntryCounts(ctx, emit)
 	}
 }

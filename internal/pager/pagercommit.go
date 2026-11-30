@@ -396,6 +396,9 @@ func (p *Pager) flushAllCtx(superJournal string) error {
 		if err != nil {
 			return err
 		}
+		if len(p.dirty) > 0 {
+			p.dataVersion++
+		}
 		p.clearDirtySetLocked()
 		return nil
 	}
@@ -416,7 +419,12 @@ func (p *Pager) flushAllCtx(superJournal string) error {
 	}
 	// Clear the dirty set in all cases (an in-memory pager has no file to
 	// write, but COMMIT/autocommit must still release the "exclusive" lock
-	// state that lock_status reports from HasDirtyPages).
+	// state that lock_status reports from HasDirtyPages). Advance the commit
+	// generation first: in-memory backups have no file change counter and use
+	// it as their restart signal.
+	if len(p.dirty) > 0 {
+		p.dataVersion++
+	}
 	p.clearDirtySetLocked()
 	return nil
 }

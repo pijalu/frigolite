@@ -3516,3 +3516,14 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   for structural replay, but a separate normalized seek operator with the
   constant-left flip applied. Publishing the raw operator makes the seek
   executor's `(col, op)` set lookup miss and silently degrades to a table scan.
+
+- `PRAGMA <schema>.integrity_check` is schema-scoped: carrying only the table
+  argument and walking every attached database lets a stale second connection's
+  pager cache masquerade as a wrong index entry count. Carry `PragmaStmt.Schema`
+  through `QuickCheckMode`, resolve one `DatabaseContext`, and qualify the table
+  argument with that schema.
+- Online backup restart on in-memory sources cannot use the file header change
+  counter: SQLite skips that counter for memory pagers but still calls
+  `sqlite3BackupRestart` at commit. Track a pager commit generation and compare
+  it at each `Step`; reset the copied page count only for memory sources, since
+  file sources patch already copied pages in place.

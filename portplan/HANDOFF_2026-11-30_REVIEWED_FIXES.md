@@ -3,10 +3,10 @@
 ## State
 
 - Active goal: `daring.elk`.
-- Todo `t3` in progress: WR UPDATE identity and linked index/planner gaps.
-- HEAD at plan creation: `07234c7b7`; WP1 committed as `40944260b`.
+- Todo `t4` in progress: backup exact arm + in-memory restart.
+- HEAD at last commit: `ae7667eb4`; WP1 committed as `40944260b`.
 - Plan: `portplan/PLAN_2026-11-30_REVIEWED_FIXES.md`.
-- Engine changes for WP1b–WP1f are implemented but not yet committed.
+- WP2/WP2b engine changes are implemented but not yet committed.
 
 ## Evidence carried from review
 
@@ -67,13 +67,33 @@
 - Sharded full harness: `current=1008 baseline=1028 NEW=0 STOCHASTIC=0
   GONE=20`; run dir `/var/folders/gw/.../frigolite-shards.FnyL5N`.
 
+## WP2/WP2b state (2026-11-30, implemented)
+
+- `PRAGMA <schema>.integrity_check` now carries the statement schema through
+  `QuickCheckMode`, resolves one `DatabaseContext`, and qualifies table
+  arguments. Structure, freelist, index count, index shape and table walks all
+  receive that scoped context list.
+- Native pin: `frigolite_schema_scoped_integrity_test.go` reproduces the
+  attached-backup arm and fails before the schema-scope fix.
+- In-memory backup restart: `Pager.dataVersion` advances on committing writes.
+  `Backup` captures it at init; `stepRestartIfSourceChanged` resets `copied`
+  when a memory source advances, matching SQLite's `sqlite3BackupRestart`.
+  File sources keep the existing header-counter beam and do not restart.
+- Native pin: `frigolite_backup_memory_restart_test.go` (backup-10.2.5) failed
+  with `SQLITE_DONE` before the fix and passes after.
+- Targeted generated `backup` package is green after both fixes.
+- Full split gate green: `FRIGOLITE_TEST=__none__ go test ./... -count=1`,
+  `go test -run TestSOLID_ ./... -count=1`.
+- Quality gate: staticcheck and gocyclo green; gocognit emitted only its known
+  unresolved-recursion note. Sharded full harness:
+  `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; run dir
+  `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-shards.XYZXxX`.
+
 ## Restart point
 
-1. Commit WP1b–WP1f as one DML/planner unit after final harness leaf check.
-2. Start `t4`: isolate the exact backup arm with a native pin; the generated
-   `backup` package still reports `wrong # of entries in index i1`.
-3. Then `t5` page size, `t6` FTS3, `t7` shadow guard, and the remaining
-   converter/DDL/planner packages in the plan order.
+1. Commit WP2/WP2b as one backup/integrity unit.
+2. Start `t5`: page size repeated empty-DB resize; then `t6` FTS3, `t7`
+   shadow guard, and remaining converter/DDL/planner packages in plan order.
 
 ## Decisions
 

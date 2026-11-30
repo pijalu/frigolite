@@ -64,8 +64,8 @@ func (e *Engine) execPragmaForeignKeyList(tableName string) *Result {
 // and resolves each key's collation at prepare time (pragma.c
 // integrityCheck → build.c sqlite3LocateCollSeq), so an index whose keys use
 // an unregistered collation fails the check outright.
-func (e *Engine) unknownIndexCollation(tableFilter string) string {
-	for _, ctx := range e.databases {
+func (e *Engine) unknownIndexCollation(tableFilter string, contexts []*DatabaseContext) string {
+	for _, ctx := range contexts {
 		entries, err := ctx.Schema.GetEntries(schema.TypeIndex)
 		if err != nil {
 			continue
@@ -143,7 +143,7 @@ func (e *Engine) quickCheckPreempt(colName string) *Result {
 // per-row entry presence (integrity_check only) — see
 // pragma_integrity_index.go.
 func (e *Engine) execQuickCheck(tableName string) *Result {
-	return e.execQuickCheckMode(tableName, false)
+	return e.execQuickCheckMode("", tableName, false)
 }
 
 // quickCheckParseArg classifies the PRAGMA argument: a non-negative integer
@@ -193,13 +193,28 @@ func (e *Engine) quickCheckFTSResult(arg string, emit func(string)) bool {
 	return true
 }
 
-// btreeStructureOK walks every database's table and index b-trees verifying
+// quickCheckContexts resolves the schema qualifier of an integrity_check or
+// quick_check pragma to the contexts those walks must inspect. An unqualified
+// pragma checks every attached database; a qualified one checks only that
+// schema, matching pragma.c's pPragma->iDb scope.
+func (e *Engine) quickCheckContexts(schemaName string) []*DatabaseContext {
+	if schemaName == "" {
+		return e.dbList
+	}
+	ctx := e.pragmaDBCtx(schemaName)
+	if ctx == nil {
+		return nil
+	}
+	return []*DatabaseContext{ctx}
+}
+
+// btreeStructureOK walks every context's table and index b-trees verifying
 // that each reachable page is a readable b-tree page of a valid type.
 // SQLite's integrity check aborts with SQLITE_CORRUPT ("database disk image
 // is malformed") when any page fails this test — e.g. raw page corruption
 // written through sqlite_dbpage (dbpage 3.x).
-func (e *Engine) btreeStructureOK() bool {
-	for _, ctx := range e.dbList {
+func (e *Engine) btreeStructureOK(contexts []*DatabaseContext) bool {
+	for _, ctx := range contexts {
 		if ctx == nil || ctx.Pager == nil {
 			continue
 		}
@@ -310,9 +325,9 @@ func isReservedStatName(name string) bool {
 // main.<t>" (fts3.c fts3IntegrityMethod via PRAGMA integrity_check;
 // fts4check 1.2.3). quick selects quick_check mode (no per-row index
 // presence pass).
-func (e *Engine) quickCheckTables(arg string, emit func(string), quick bool) {
+func (e *Engine) quickCheckTables(contexts []*DatabaseContext, arg string, emit func(string), quick bool) {
 	if arg == "" {
-		e.quickCheckAllTables(emit, quick)
+		e.quickCheckAllTables(contexts, emit, quick)
 		return
 	}
 	te, dbCtx, err := e.findTable(arg)
@@ -328,8 +343,8 @@ func (e *Engine) quickCheckTables(arg string, emit func(string), quick bool) {
 
 // quickCheckAllTables runs the integrity scan over every database's tables
 // (the unnamed quick_check/integrity_check form).
-func (e *Engine) quickCheckAllTables(emit func(string), quick bool) {
-	for _, dbCtx := range e.databases {
+func (e *Engine) quickCheckAllTables(contexts []*DatabaseContext, emit func(string), quick bool) {
+	for _, dbCtx := range contexts {
 		entries, err := dbCtx.Schema.GetEntries(schema.TypeTable)
 		if err != nil {
 			continue
@@ -755,8 +770,8 @@ func (e *Engine) hasTempTables() bool {
 // entry through the narrowed definition (corruptL-19.4, oracle-verified:
 // index i1 redefined from an expression to (b,c,d) makes integrity_check
 // fail while the underlying data is untouched).
-func (e *Engine) checkIndexKeyShape() error {
-	for _, ctx := range e.dbList {
+func (e *Engine) checkIndexKeyShape(contexts []*DatabaseContext) error {
+	for _, ctx := range contexts {
 		if ctx == nil || ctx.Pager == nil || ctx.Schema == nil {
 			continue
 		}

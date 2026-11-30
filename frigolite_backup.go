@@ -27,8 +27,10 @@ type Backup struct {
 	rc        string // last step/finish return code
 	lastErr   string // last error message (for sqlite3_errmsg)
 
-	initChange uint32 // source change counter at init/restart
-	hasChange  bool   // the source exposes a change counter
+	initChange     uint32 // source change counter at init/restart
+	hasChange      bool   // the source exposes a change counter
+	initDataVer    uint64 // source commit generation at init/restart
+	hasDataVersion bool   // source exposes a pager commit generation
 
 	// KeepDestPageSize disables setDestPgsz's page-size adoption: VACUUM
 	// pre-sizes the vacuum database at a PENDING page size
@@ -78,6 +80,8 @@ func (db *DB) NewBackup(dst *DB, dstSchema, srcSchema string) (*Backup, error) {
 		b.initChange = cc
 		b.hasChange = true
 	}
+	b.initDataVer = srcCtx.Pager.DataVersion()
+	b.hasDataVersion = true
 
 	// Register an active backup on the source connection (blocks DETACH of
 	// the source schema: SQLite holds a read lock on the source that makes

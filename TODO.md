@@ -1,15 +1,15 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: reviewed-fix backlog active — WP1–WP1f complete;
-> next: backup exact arm (`wrong # of entries in index i1`).
+> Current mid-unit detail: reviewed-fix backlog active — WP1–WP1f and WP2/WP2b
+> complete; next: `pagesize` repeated empty-DB resize.
 > Fresh status review: testgen 1033 pass / 40 fail / 290 skip, no flips.
-> Sharded JSON gate after WP1f `current=1008 baseline=1028 NEW=0 GONE=20`.
+> Sharded JSON gate after WP2b `current=1008 baseline=1028 NEW=0 GONE=20`.
 > **[portplan/PLAN_2026-11-30_REVIEWED_FIXES.md](portplan/PLAN_2026-11-30_REVIEWED_FIXES.md)**
 > (reviewed P0/P1/P2 fix order, per-unit plans and verification);
 > current handoff:
 > **[portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md](portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md)**
-> (next: isolate backup arm, then page size / FTS3 / shadow guard / converter
-> and planner residue); previous handoff:
+> (next: page size, then FTS3 / shadow guard / converter and planner residue);
+> previous handoff:
 > **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
 > (index-leaf split-window buffer diet: insert 1.07× A/B, byte-identical,
 > gate NEW=0; residual insert gap ~3.8×; Lever A stays parked);

@@ -142,24 +142,33 @@ func (b *Backup) adoptDestPageSize() bool {
 }
 
 // stepRestartIfSourceChanged restarts the backup when the source was modified
-// since the backup started (or since the last restart): in-memory sources
-// restart, file-backed sources continue (their previously copied pages remain
-// valid snapshots).
+// since the backup started (or since the last restart). sqlite3 attaches the
+// backup object to the source pager: an in-memory commit calls
+// sqlite3BackupRestart and resets iNext to 1, while a file-backed source keeps
+// its already copied pages because page writes are patched in place.
 func (b *Backup) stepRestartIfSourceChanged() {
-	if !b.hasChange {
-		return
-	}
 	srcCtx := b.src.engine.GetDB(b.srcSchema)
 	if srcCtx == nil {
+		return
+	}
+	if srcCtx.IsMemory {
+		if !b.hasDataVersion {
+			return
+		}
+		v := srcCtx.Pager.DataVersion()
+		if v == b.initDataVer {
+			return
+		}
+		b.copied = 0
+		b.initDataVer = v
+		return
+	}
+	if !b.hasChange {
 		return
 	}
 	cc, ok := srcCtx.Pager.FileChangeCounter()
 	if !ok || cc == b.initChange {
 		return
-	}
-	if srcCtx.IsMemory {
-		b.copied = 0
-		b.initChange = cc
 	}
 }
 

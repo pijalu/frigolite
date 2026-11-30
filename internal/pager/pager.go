@@ -271,6 +271,12 @@ type Pager struct {
 	// dirty when the statement began (must restore from memory).
 	dirtyStamp uint64
 	dirtyMark  map[uint32]uint64
+	// dataVersion advances on each commit that wrote dirty pages. It is the
+	// in-memory pager's analogue of the file header change counter: memory
+	// databases have no on-disk counter, but sqlite3PagerCommitPhaseOne still
+	// calls sqlite3BackupRestart for them (pager.c:6488-6493). Online backups
+	// use it to restart a partial copy after the source was modified.
+	dataVersion uint64
 	// wal is non-nil while the pager is in WAL mode.
 	wal *walWriter
 	// walCallbackEntry is wal.c's pWal->iCallback: the TOTAL frame count of
@@ -689,6 +695,16 @@ func (p *Pager) DirtyPageCount() int {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return len(p.dirty)
+}
+
+// DataVersion reports the number of committing write transactions seen by
+// this pager. Unlike FileChangeCounter, it is available for in-memory pagers,
+// where online backups need a modification signal (pager.c's in-memory
+// CommitPhaseOne restart path).
+func (p *Pager) DataVersion() uint64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.dataVersion
 }
 
 // FileChangeCounter reads the database file's change counter (header offset
