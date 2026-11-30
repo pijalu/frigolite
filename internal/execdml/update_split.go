@@ -856,13 +856,18 @@ func (e *DMLExecutor) fireUpdateAfterTriggers(s *sql.UpdateStmt, tableEntry *sch
 	return &Result{}
 }
 
-// invalidateSchemaIfNeeded re-reads the schema btree after direct edits to
-// sqlite_schema (PRAGMA writable_schema=ON).
+// invalidateSchemaIfNeeded re-reads the schema btree rows after direct edits
+// to sqlite_schema (PRAGMA writable_schema=ON). The ENTRY text (SQL and
+// rootpage) must be re-read: the imposter emulation and writable_schema
+// schema surgery rely on lookups seeing the rewritten rows, while SQLite's own
+// in-memory Table keeps the OLD parsed column/constraint set until a cookie
+// bump — so the column/constraint caches stay untouched here (pragma-3.20:
+// PRAGMA table_info still reports the pre-edit NOT NULL shape). Statements
+// that REWRITE definitions read the row text directly (see
+// execddl.currentEntrySQL), matching alter.c feeding each row's sql to
+// sqlite_rename_table/sqlite_rename_column.
 func (e *DMLExecutor) invalidateSchemaIfNeeded(tableName string) {
 	if execquery.IsSchemaTable(tableName) {
-		// writable_schema edits update sqlite_schema rows but do not replace
-		// the connection's parsed table definitions. Keep column/constraint
-		// caches until a real DDL or schema reload invalidates them.
 		e.ctx.Schema().InvalidateCache()
 	}
 }

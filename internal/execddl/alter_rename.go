@@ -172,8 +172,9 @@ func (e *DDLExecutor) checkRenameTarget(oldName, newName string, entry *schema.E
 // Legacy mode keeps the SQL as-is; token-level rename is used otherwise, with
 // a string-regex fallback for occurrences the token walker missed.
 func (e *DDLExecutor) renameTableEntrySQL(entryCtx *DatabaseContext, entry *schema.Entry, oldName, newName string) *Result {
+	sourceSQL := currentEntrySQL(entryCtx.Schema, entry)
 	if e.ctx.LegacyAlterTable() {
-		sqlText := entry.SQL
+		sqlText := sourceSQL
 		// SQLite's virtual-table rename still records the new object name in
 		// CREATE VIRTUAL TABLE SQL even with legacy_alter_table enabled.
 		if e.isVirtualTable(entry) {
@@ -192,16 +193,16 @@ func (e *DDLExecutor) renameTableEntrySQL(entryCtx *DatabaseContext, entry *sche
 		QuotedNew: sqlQuoteIdentifier(newName),
 		IsTable:   true,
 	}
-	ranges, rErr := FindRenameTokens(entry.SQL, ctx)
+	ranges, rErr := FindRenameTokens(sourceSQL, ctx)
 	newSQL := ""
 	if rErr == nil && len(ranges) > 0 {
-		newSQL = ApplyRenames(entry.SQL, ranges, sqlQuoteIdentifier(newName))
-		if newSQL != entry.SQL {
+		newSQL = ApplyRenames(sourceSQL, ranges, sqlQuoteIdentifier(newName))
+		if newSQL != sourceSQL {
 			newSQL = replaceTableNameInSQL(newSQL, oldName, newName)
 		}
 	}
-	if newSQL == "" || newSQL == entry.SQL {
-		newSQL = replaceTableNameInSQL(entry.SQL, oldName, newName)
+	if newSQL == "" || newSQL == sourceSQL {
+		newSQL = replaceTableNameInSQL(sourceSQL, oldName, newName)
 	}
 	if err := entryCtx.Schema.RenameTableEntryWithSQL(oldName, newName, newSQL, schema.TypeTable); err != nil {
 		return &Result{Error: err}
@@ -505,6 +506,11 @@ func (e *DDLExecutor) execAlterTableRenameColumn(s *sql.AlterTableStmt) *Result 
 	}
 	colDefs := findColumnDefs(e, tableName, tableEntry)
 	oldColDefs := append([]sql.ColumnDef(nil), colDefs...)
+	// The renames below chain from the schema row text (alter.c's
+	// sqlite_rename_column receives the row's sql), while the column SET comes
+	// from the parsed schema — which keeps reporting the pre-edit columns after
+	// a PRAGMA writable_schema edit, exactly like SQLite's in-memory Table.
+	currentEntrySQL(e.ctx.Schema(), tableEntry)
 	if res := e.quoteFixRenameSchema(tableName, tableEntry); res != nil {
 		return res
 	}

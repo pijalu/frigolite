@@ -150,6 +150,70 @@ func toInt64(v interface{}) int64 {
 	return 0
 }
 
+// StoredSQL returns the CURRENT sql text of one schema object, read from its
+// sqlite_schema row rather than from the caller's Entry. SQLite rewrites
+// stored definitions exclusively through the text of the row it updates
+// (alter.c generates `UPDATE sqlite_schema SET sql = sqlite_rename_table(...,
+// sql, ...)`), so a text-rewriting statement always sees the row exactly as
+// the file holds it. That can differ from the parsed in-memory schema: a
+// PRAGMA writable_schema edit changes the row without invalidating the parsed
+// schema, so `PRAGMA table_info` keeps reporting the pre-edit columns while
+// the stored text is already the edited one (pragma-3.20: the edited
+// "a NOT NULL" must survive ALTER TABLE ... RENAME TO).
+//
+// found is false when no row matches the entry's name (and type, when the
+// entry carries one); err reports an unreadable/corrupt schema b-tree.
+func (m *Manager) StoredSQL(entry *Entry) (text string, found bool, err error) {
+	if entry == nil {
+		return "", false, nil
+	}
+	tree := btree.NewSchemaBTree(m.pager)
+	defer tree.Close() // schema tree and its cursors are function-local
+	cursor, err := tree.OpenCursor()
+	if err != nil {
+		return "", false, err
+	}
+	for {
+		cell, err := cursor.ReadCell()
+		if err != nil {
+			return "", false, schemaRowReadError(err)
+		}
+		rec, err := storage.DecodeRecord(cell.Payload)
+		if err != nil {
+			return "", false, fmt.Errorf("database disk image is malformed")
+		}
+		if schemaRowMatchesEntry(rec, entry) {
+			return toString(rec.Values[4]), true, nil
+		}
+		more, err := cursor.Next()
+		if err != nil || !more {
+			return "", false, nil
+		}
+	}
+}
+
+// schemaRowMatchesEntry reports whether a decoded sqlite_schema record is the
+// row of the given entry (name, plus type when the entry carries one).
+func schemaRowMatchesEntry(rec *storage.Record, entry *Entry) bool {
+	if rec == nil || len(rec.Values) < 5 {
+		return false
+	}
+	if !strings.EqualFold(toString(rec.Values[1]), entry.Name) {
+		return false
+	}
+	return entry.Type == "" || strings.EqualFold(toString(rec.Values[0]), string(entry.Type))
+}
+
+// schemaRowReadError maps a schema cursor read failure: end-of-table is the
+// normal stop, anything else is a damaged sqlite_schema b-tree (fts3corrupt4
+// 14.2 reports it as "database disk image is malformed").
+func schemaRowReadError(err error) error {
+	if strings.Contains(err.Error(), "cursor at end") {
+		return nil
+	}
+	return fmt.Errorf("database disk image is malformed")
+}
+
 // ValidateAllTableRoots walks every table's root-page btree, parsing each
 // page so structural corruption (out-of-range cell content/pointers, a
 // crash-written page) is detected. Real SQLite validates the schema's root

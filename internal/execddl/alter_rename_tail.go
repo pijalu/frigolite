@@ -196,6 +196,27 @@ func (e *DDLExecutor) renameAutoIndexEntry(schemaMgr *schema.Manager, entry *sch
 	}
 }
 
+// currentEntrySQL returns the sql text of one schema object as the FILE
+// currently stores it, and pins it on the entry so the rest of the statement
+// chains from the row text (see schema.Manager.StoredSQL). SQLite's ALTER TABLE
+// SQL functions receive the `sql` column of the row they rewrite
+// (alter.c: UPDATE sqlite_master SET sql = sqlite_rename_table(..., sql, ...)),
+// so a rewrite always operates on the stored text — never on a text cached
+// before a PRAGMA writable_schema edit (which leaves the parsed schema
+// untouched but changes the row; pragma-3.20/3.23). Falls back to the cached
+// text when the row cannot be read.
+func currentEntrySQL(schemaMgr *schema.Manager, entry *schema.Entry) string {
+	if schemaMgr == nil || entry == nil {
+		return ""
+	}
+	stored, found, err := schemaMgr.StoredSQL(entry)
+	if err != nil || !found {
+		return entry.SQL
+	}
+	entry.SQL = stored
+	return stored
+}
+
 // entrySQLRenamed rewrites one entry's SQL (token-level plus string-regex
 // complement, with a string-only fallback) and persists the change.
 func (e *DDLExecutor) entrySQLRenamed(schemaMgr *schema.Manager, entry *schema.Entry, oldName, newName, quotedNew string, ctx *RenameContext) bool {

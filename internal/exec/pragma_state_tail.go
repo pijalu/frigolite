@@ -166,6 +166,11 @@ func (e *Engine) invalidateTempStorage() error {
 			e.dbList[i] = fresh
 		}
 	}
+	// sqlite3ResetAllSchemasOfConnection (pragma.c:171): every cached
+	// resolution of the discarded temp schema must go, or a lookup by NAME
+	// still returns the dropped table's entry (pragma-9.10: SELECT must fail
+	// with "no such table" after the directory change).
+	e.invalidateTableCaches()
 	return nil
 }
 
