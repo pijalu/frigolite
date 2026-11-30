@@ -126,7 +126,14 @@ func (e *Engine) validateLoadedSchemaCtx(ctx *DatabaseContext) error {
 	// sqlite_schema rows.
 	hdr := ctx.Pager.Header()
 	if len(hdr) >= 48 {
-		format := binary.BigEndian.Uint32(hdr[44:48])
+		// prepare.c casts meta[BTREE_FILE_FORMAT-1] to u8 before the
+		// range check. A corrupted high-order byte (altercorrupt's
+		// 0x10000004) therefore still denotes format 4, not an
+		// unsupported format.
+		format := uint32(hdr[47])
+		if format == 0 {
+			format = 1
+		}
 		if format > 4 {
 			return fmt.Errorf("unsupported file format")
 		}
@@ -189,43 +196,48 @@ func (e *Engine) validateSchemaEntryRow(ent *schema.Entry, mxPage uint32, idxRoo
 	if ent.RootPage == 0 {
 		return nil
 	}
-	// Rootpage beyond the database page count (src/prepare.c:134-140:
-	// db->init.newTnum > pData->mxPage when mxPage>0). With PRAGMA
-	// writable_schema ON the oracle tolerates an out-of-range rootpage on
-	// a parseable CREATE row: the object stays registered and the later
-	// DDL that allocates the page heals the file (fkey6-6.2 reopens a
-	// 1-page db whose hand-inserted t1 row claims rootpage 2 and CREATE
-	// TABLE t2 succeeds; a plain read reports the generic WriteSchema
-	// corrupt from the btree access itself). The named "invalid rootpage"
-	// still fires with writable_schema OFF (oracle: "malformed database
-	// schema (t1) - invalid rootpage").
+	if err := e.checkSchemaRootPageRange(ent, mxPage); err != nil {
+		return err
+	}
+	if ent.SQL != "" && (ent.Type == schema.TypeTable || ent.Type == schema.TypeIndex) {
+		return e.validateCreateSchemaText(ent, idxRoots)
+	}
+	if ent.SQL == "" && ent.Type == schema.TypeIndex {
+		return e.checkAutoindexSchemaRow(ent, idxRoots)
+	}
+	return nil
+}
+
+// checkSchemaRootPageRange applies the prepare.c rootpage range check,
+// relaxed under writable_schema for parseable CREATE rows.
+func (e *Engine) checkSchemaRootPageRange(ent *schema.Entry, mxPage uint32) error {
+	// With PRAGMA writable_schema ON the oracle tolerates an out-of-range
+	// rootpage on a parseable CREATE row: the object stays registered and
+	// later DDL heals the file (fkey6-6.2). With it OFF the named
+	// "invalid rootpage" error fires ("malformed database schema (t1) - ...").
 	if mxPage > 0 && ent.RootPage > mxPage && !e.settings.writableSchema {
 		return e.schemaCorrupt(ent.Name, "invalid rootpage")
 	}
-	if ent.SQL != "" && (ent.Type == schema.TypeTable || ent.Type == schema.TypeIndex) {
-		// sqlite3InitCallback (prepare.c:114-165) only invokes sqlite3Prepare
-		// when stored SQL begins with CREATE; otherwise non-empty SQL is
-		// corrupt without parser detail. This engine may retain leading SQL
-		// comments in otherwise-valid CREATE text, so parse those too.
-		trimmed := strings.TrimSpace(ent.SQL)
-		if strings.HasPrefix(strings.ToLower(trimmed), "cr") || strings.HasPrefix(trimmed, "--") || strings.HasPrefix(trimmed, "/*") {
-			return e.validateCreateSchemaRow(ent, idxRoots)
-		}
-		return e.schemaCorrupt(ent.Name, "")
+	return nil
+}
+
+// validateCreateSchemaText handles a schema row carrying CREATE SQL.
+func (e *Engine) validateCreateSchemaText(ent *schema.Entry, idxRoots map[string]map[uint32]string) error {
+	// sqlite3InitCallback (prepare.c:114-165) only prepares when stored SQL
+	// begins with CREATE; otherwise non-empty SQL is corrupt without parser
+	// detail. This engine retains leading SQL comments in valid CREATE text,
+	// so parse those too.
+	trimmed := strings.TrimSpace(ent.SQL)
+	if strings.HasPrefix(strings.ToLower(trimmed), "cr") || strings.HasPrefix(trimmed, "--") || strings.HasPrefix(trimmed, "/*") {
+		return e.validateCreateSchemaRow(ent, idxRoots)
 	}
-	switch {
-	case ent.SQL == "" && ent.Type == schema.TypeIndex:
-		// Autoindex row (SQL column blank): src/prepare.c:177-184 —
-		// tnum < 2 or duplicate rootpage is corrupt. (> mxPage was
-		// already checked above.) Oracle-verified (corruptN-4.2 with
-		// `sqlite3 -bail`): /usr/bin/sqlite3 3.51 reports the generic
-		// WriteSchema corrupt even with writable_schema ON — the
-		// apparently-successful REPLACE in default CLI mode was the
-		// continue-on-error behavior masking the first statement's
-		// failure.
-		if ent.RootPage < 2 || duplicateSchemaIndexRoot(idxRoots, ent.TblName, ent.RootPage, ent.Name) {
-			return e.schemaCorrupt(ent.Name, "invalid rootpage")
-		}
+	return e.schemaCorrupt(ent.Name, "")
+}
+
+// checkAutoindexSchemaRow handles a SQL-less index row (prepare.c:177-184).
+func (e *Engine) checkAutoindexSchemaRow(ent *schema.Entry, idxRoots map[string]map[uint32]string) error {
+	if ent.RootPage < 2 || duplicateSchemaIndexRoot(idxRoots, ent.TblName, ent.RootPage, ent.Name) {
+		return e.schemaCorrupt(ent.Name, "invalid rootpage")
 	}
 	return nil
 }

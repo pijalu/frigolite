@@ -59,4 +59,50 @@ func TestNativeAlterRenameEmptyIn(t *testing.T) {
 			t.Fatalf("index SQL did not rename nested column: %s", got)
 		}
 	})
+	t.Run("failed-rename-is-atomic", func(t *testing.T) {
+		db, err := Open(":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		for _, sql := range []string{
+			"CREATE TABLE t1(a INT, b REAL, c TEXT, d BLOB, e ANY)",
+			"CREATE INDEX t1abx ON t1(a, b, a+b) WHERE c IS NOT NULL",
+			"CREATE VIEW t2 AS SELECT a+10, b*5.0, xyz FROM t1",
+			"CREATE TABLE schema_copy(name TEXT, sql TEXT)",
+			"INSERT INTO schema_copy(name,sql) SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL",
+		} {
+			if r := db.Exec(sql); r.Error != nil {
+				t.Fatalf("%s: %v", sql, r.Error)
+			}
+		}
+		// 23.1 fails on the broken view; 23.3 renames with writable_schema
+		// inside a transaction that is rolled back.
+		if r := db.Exec("ALTER TABLE t1 RENAME COLUMN e TO eeee"); r.Error == nil {
+			t.Fatal("expected view-based ALTER to fail")
+		}
+		if r := db.Exec("\n BEGIN;\n PRAGMA writable_schema=ON;\n ALTER TABLE t1 RENAME COLUMN e TO eeee;\n PRAGMA writable_schema=OFF;\n ROLLBACK;\n"); r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if r := db.Exec("DROP VIEW t2"); r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if r := db.Exec("CREATE TRIGGER r3 AFTER INSERT ON t1 BEGIN INSERT INTO t3(x,y) VALUES(new.a, new.b); INSERT INTO t4(p) VALUES(new.c); END"); r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if r := db.Exec("DELETE FROM schema_copy"); r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if r := db.Exec("INSERT INTO schema_copy(name,sql) SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL"); r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		r := db.Query("\n BEGIN;\n PRAGMA writable_schema=ON;\n ALTER TABLE t1 RENAME COLUMN e TO eeee;\n PRAGMA writable_schema=OFF;\n SELECT name FROM sqlite_master\n     WHERE (name, sql) NOT IN (SELECT name, sql FROM schema_copy);\n ROLLBACK;\n")
+		if r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		got := strings.TrimSpace(flattenResult("", r))
+		if got != "t1" {
+			t.Fatalf("changed schema names:\n got: %s\nwant: t1", got)
+		}
+	})
 }
