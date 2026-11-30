@@ -38,6 +38,16 @@ func (tp *transpiler) prepareSQLExpr(sqlText string, braced bool) string {
 	return tp.buildStringExpr(sqlText)
 }
 
+// prepareHelperName selects the legacy runtime helper for a prepared handle.
+// Handles whose first step follows DDL use tclPrepareOnly, which mirrors TCL
+// sqlite3_prepare without starting a read transaction.
+func prepareHelperName(goName string) string {
+	if deferredPrepareVars[strings.TrimPrefix(goName, "::")] {
+		return "tclPrepareOnly"
+	}
+	return "tclPrepareStep"
+}
+
 // recordPreparedStatement handles `set ::STMT [sqlite3_prepare db "SQL" -1
 // TAIL]` (and the sqlite3_prepare_v2 form), recording the prepared statement
 // for bind/step emulation.
@@ -72,10 +82,11 @@ func (tp *transpiler) recordPreparedStatement(goName, bracketText string) {
 		// interpolates the variable's runtime value (rtree8-1.3.2) instead
 		// of handing the engine a bound-to-nothing $row parameter.
 		tp.emitLine("// prepared %s: %s (bind/step emulation)", goName, sanitizeCommentLine(sqlText))
+		helper := prepareHelperName(goName)
 		if isQueryStmt(lastStatementSQL(sqlText)) {
-			tp.emitLine("tclPrepareStep(%s, %s, %q)", conn, tp.prepareSQLExpr(sqlText, braced), goName)
+			tp.emitLine("%s(%s, %s, %q)", helper, conn, tp.prepareSQLExpr(sqlText, braced), goName)
 		} else if strings.HasPrefix(sqlText, "$") {
-			tp.emitLine("tclPrepareStep(%s, %s, %q)", conn, tclVarToGo(strings.TrimPrefix(sqlText, "$")), goName)
+			tp.emitLine("%s(%s, %s, %q)", helper, conn, tclVarToGo(strings.TrimPrefix(sqlText, "$")), goName)
 		}
 		tp.emitPrepareTail(parts, sqlText, braced)
 		tp.declareStmtHandle(goName)

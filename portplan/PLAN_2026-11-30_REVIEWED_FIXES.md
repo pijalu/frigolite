@@ -429,7 +429,10 @@ Verification order:
 
 ### WP8 — DDL/state packages (P2)
 
-Packages: `altercol`, `altertab3`, `schema`, `schema2`, `journal2`, `jrnlmode`.
+Packages: `altercol`, `altercorrupt`, `altertab3`, `schema`, `schema2`,
+`journal2`, `jrnlmode`.
+
+Baseline (2026-11-30): all seven generated packages have one failing leaf.
 
 Plan:
 
@@ -439,6 +442,29 @@ Plan:
    `tools/tcl2go/helpers_template_part2_tail.go:433-455` (`tclPrepareStep`).
 4. Journal-mode and ALTER failures need separate contract checks.
 5. Verify grouped packages after each fix.
+
+#### WP8 root-cause matrix and ordered fixes
+
+| Package / leaf | Observed | Hypothesis | First check |
+|---|---|---|---|
+| `altertab3` 3.2 / 8.2.2 | `bbb` and `c0` in `IN ()` not renamed | rename range walker misses an expression node shape around the IN operand | native pin; dump AST for `x IN ()` and `LIKELIHOOD(c0,1.0) IN ()` |
+| `altercol` 23.13 | `t1 r3` changed where oracle has only `t1` | failed `ALTER ... RENAME COLUMN` (23.11) left a partial trigger rewrite; ALTER must be atomic | native pin: 23.10–23.13 sequence, compare oracle |
+| `schema`/`schema2` 1.3+ | DROP TABLE reports `database table is locked` with a stepped, unfinalized statement | same-connection read statement must not block DDL; SQLite invalidates it instead | native pin with `db.Query` held open then `Exec("DROP TABLE ...")`; oracle via python sqlite3 confirmed DROP succeeds |
+| `altercorrupt` 1.1 / 2.x | `unsupported file format` vs oracle `database disk image is malformed` | corrupt-image error text (WP6); hook the error normalization used on open/schema load | native pin on a corrupted schema blob; oracle strings |
+| `journal2` 1.3 | TCL VFS op log has `xOpen test.db-journal`, oracle `{}` | WAL/truncate journal-mode pager writes a journal where DELETE-mode oracle does not | native pin on `PRAGMA journal_mode=truncate` + INSERT; inspect pager journal creation |
+| `jrnlmode` 2.4 | journal file 28 bytes, oracle 0 | same journal-lifecycle root as `journal2` likely; confirm before grouping | native pin with file-size assertion |
+
+Execution rules:
+
+- One row at a time. Native RED must reproduce the exact observed value
+  before touching engine code.
+- Use the sqlite3 3.54 CLI (or python sqlite3 for C-API lifecycle) as the
+  oracle for error text and DDL interleaving.
+- Group only rows proven to share a root cause; do not merge by symptom.
+- After each fix: native pin green, targeted generated package green,
+  `go test ./...` + SOLID, then commit.
+- Converter/template artifacts found while doing this unit go through the
+  WP7 regeneration-and-diff flow, not in-place edits.
 
 ### WP9 — Planner/QPN/function residue (P2)
 

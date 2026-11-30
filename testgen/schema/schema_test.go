@@ -91,7 +91,7 @@ func Test_schema(t *testing.T) {
 	// set testdir: test directory (not used in Go test context)
 	{ // "schema-1.1" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -107,7 +107,7 @@ func Test_schema(t *testing.T) {
 	}
 	{ // "schema-1.3" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -123,7 +123,7 @@ func Test_schema(t *testing.T) {
 	}
 	{ // "schema-2.1" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -139,7 +139,7 @@ func Test_schema(t *testing.T) {
 	}
 	{ // "schema-2.3" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -159,7 +159,7 @@ func Test_schema(t *testing.T) {
 			t.Errorf("exec error: %v\n  sql: %s", _res.Error, "\n      CREATE TABLE abc(a, b, c);\n    ")
 		}
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -175,7 +175,7 @@ func Test_schema(t *testing.T) {
 	}
 	{ // "schema-3.3" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -193,7 +193,7 @@ func Test_schema(t *testing.T) {
 		_res = db.Exec("\n    CREATE TABLE abc(a, b, c);\n  ")
 		_ = _res // catchsql
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -209,7 +209,7 @@ func Test_schema(t *testing.T) {
 	}
 	{ // "schema-4.3" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -228,7 +228,7 @@ func Test_schema(t *testing.T) {
 		sql = "SELECT * FROM abc;"
 		_ = sql // suppress unused warning
 		// prepared STMT: $sql (bind/step emulation)
-		tclPrepareStep(db, sql, "STMT")
+		tclPrepareOnly(db, sql, "STMT")
 		TAIL = tclSqlTail(sql)
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -258,7 +258,7 @@ func Test_schema(t *testing.T) {
 		sql = "SELECT * FROM abc;"
 		_ = sql // suppress unused warning
 		// prepared STMT: $sql (bind/step emulation)
-		tclPrepareStep(db, sql, "STMT")
+		tclPrepareOnly(db, sql, "STMT")
 		TAIL = tclSqlTail(sql)
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -280,7 +280,7 @@ func Test_schema(t *testing.T) {
 	// proc definition (not transpiled)
 	{ // "schema-8.1" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -292,7 +292,7 @@ func Test_schema(t *testing.T) {
 	}
 	{ // "schema-8.11" (prepare-step internals; SQL side effects only)
 		// prepared STMT: SELECT * FROM sqlite_master (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM sqlite_master", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM sqlite_master", "STMT")
 		TAIL = tclSqlTail("SELECT * FROM sqlite_master")
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -343,7 +343,7 @@ func Test_schema(t *testing.T) {
 		sql = "SELECT * FROM abc"
 		_ = sql // suppress unused warning
 		// prepared STMT: $sql (bind/step emulation)
-		tclPrepareStep(db, sql, "STMT")
+		tclPrepareOnly(db, sql, "STMT")
 		TAIL = tclSqlTail(sql)
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -377,7 +377,7 @@ func Test_schema(t *testing.T) {
 		sql = "SELECT * FROM abc"
 		_ = sql // suppress unused warning
 		// prepared STMT: $sql (bind/step emulation)
-		tclPrepareStep(db, sql, "STMT")
+		tclPrepareOnly(db, sql, "STMT")
 		TAIL = tclSqlTail(sql)
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -415,7 +415,7 @@ func Test_schema(t *testing.T) {
 		sql = "SELECT * FROM abc"
 		_ = sql // suppress unused warning
 		// prepared STMT: $sql (bind/step emulation)
-		tclPrepareStep(db, sql, "STMT")
+		tclPrepareOnly(db, sql, "STMT")
 		TAIL = tclSqlTail(sql)
 		_ = TAIL // suppress unused warning
 		_ = STMT // prepared statement handle

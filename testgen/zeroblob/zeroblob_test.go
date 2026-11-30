@@ -719,7 +719,7 @@ func Test_zeroblob(t *testing.T) {
 	}
 	// proc definition (not transpiled)
 	// prepared stmt: SELECT length(?) (bind/step emulation)
-	tclPrepareStep(db, "SELECT length(?)", "stmt")
+	tclPrepareOnly(db, "SELECT length(?)", "stmt")
 	_ = stmt // prepared statement handle
 	{ // do_test "12.1"
 		// bind_and_run $stmt 40 (unsupported command, not transpiled)

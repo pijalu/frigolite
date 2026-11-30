@@ -1162,6 +1162,9 @@ func hasTopLevelSpace(t string) bool {
 // an unanchored ARE match returning "1" or "0" (misc3-6.11 capability
 // probes; the corpus patterns are plain regexps that compile under RE2).
 func tclRegexpMatch(pattern, s string) string {
+	// TCL's \y is a word boundary; RE2 spells it \b. like.test uses both
+	// this UDF and QPN regexps with \y.
+	pattern = strings.ReplaceAll(pattern, "\\y", "\\b")
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return "0"
@@ -4663,6 +4666,21 @@ func sqliteErrCodeNum(code string) int {
 		return 28
 	}
 	return 1
+}
+
+// tclPrepareOnly mirrors sqlite3_prepare without the legacy emulation's
+// automatic first step. A prepared-but-not-stepped statement holds no read
+// transaction, so intervening DDL is legal (schema.test 1.3 / 2.1).
+func tclPrepareOnly(db *frigolite.DB, sqlText, name string) {
+	if db == nil {
+		return
+	}
+	stmt, err := db.Prepare(sqlText)
+	if err != nil {
+		return
+	}
+	tclPrepared[name] = stmt
+	tclLastStep[name] = &tclStepState{r: &frigolite.Result{}}
 }
 
 func tclPrepareStep(db *frigolite.DB, sqlText, name string) {

@@ -133,7 +133,7 @@ func Test_tkt1644(t *testing.T) {
 		DB = "sqlite3_connection_pointer db" // TCL namespace variable
 		_ = DB // suppress unused warning
 		// prepared STMT: SELECT * FROM temp_t1 (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM temp_t1", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM temp_t1", "STMT")
 		DUMMY = tclSqlTail("SELECT * FROM temp_t1")
 		_ = DUMMY // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -154,7 +154,7 @@ func Test_tkt1644(t *testing.T) {
 		DB = "sqlite3_connection_pointer db" // TCL namespace variable
 		_ = DB // suppress unused warning
 		// prepared STMT: SELECT * FROM temp_v1 (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM temp_v1", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM temp_v1", "STMT")
 		DUMMY = tclSqlTail("SELECT * FROM temp_v1")
 		_ = DUMMY // suppress unused warning
 		_ = STMT // prepared statement handle
@@ -175,7 +175,7 @@ func Test_tkt1644(t *testing.T) {
 		DB = "sqlite3_connection_pointer db" // TCL namespace variable
 		_ = DB // suppress unused warning
 		// prepared STMT: SELECT * FROM temp_v1 (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM temp_v1", "STMT")
+		tclPrepareOnly(db, "SELECT * FROM temp_v1", "STMT")
 		DUMMY = tclSqlTail("SELECT * FROM temp_v1")
 		_ = DUMMY // suppress unused warning
 		_ = STMT // prepared statement handle

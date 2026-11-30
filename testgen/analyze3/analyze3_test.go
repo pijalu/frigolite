@@ -531,7 +531,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-3.2.1" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE b>? (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE b>?", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE b>?", "S")
 		_ = S // prepared statement handle
 		// sqlite3_expired $S (unsupported command, not transpiled)
 	}
@@ -545,7 +545,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-3.2.5" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE b=? (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE b=?", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE b=?", "S")
 		_ = S // prepared statement handle
 		// sqlite3_expired $S (unsupported command, not transpiled)
 	}
@@ -559,7 +559,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-3.4.1" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE a=? AND b>? (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
 		_ = S // prepared statement handle
 		// sqlite3_expired $S (unsupported command, not transpiled)
 	}
@@ -584,7 +584,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-3.5.1" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE a IN ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31 ) AND b>?32; (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE a IN (\n      ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,\n      ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,\n      ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31\n    ) AND b>?32;", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE a IN (\n      ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,\n      ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,\n      ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31\n    ) AND b>?32;", "S")
 		_ = S // prepared statement handle
 		// sqlite3_expired $S (unsupported command, not transpiled)
 	}
@@ -602,7 +602,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-3.6.1" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE a IN ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32 ) AND b>?33; (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE a IN (\n      ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,\n      ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,\n      ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32\n    ) AND b>?33;", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE a IN (\n      ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,\n      ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,\n      ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32\n    ) AND b>?33;", "S")
 		_ = S // prepared statement handle
 		// sqlite3_expired $S (unsupported command, not transpiled)
 	}
@@ -620,7 +620,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-3.7.1" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE a IN ( ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?33, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32 ) AND b>?10; (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE a IN (\n      ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?33,\n      ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,\n      ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32\n    ) AND b>?10;", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE a IN (\n      ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?33,\n      ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,\n      ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32\n    ) AND b>?10;", "S")
 		_ = S // prepared statement handle
 		// sqlite3_expired $S (unsupported command, not transpiled)
 	}
@@ -648,7 +648,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-3.8.2" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t4 WHERE x != ? AND y LIKE ? (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t4 WHERE x != ? AND y LIKE ?", "S")
+		tclPrepareOnly(db, "SELECT * FROM t4 WHERE x != ? AND y LIKE ?", "S")
 		_ = S // prepared statement handle
 		// sqlite3_expired $S (unsupported command, not transpiled)
 	}
@@ -694,7 +694,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-4.1.1" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE a=? AND b>? (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
 		_ = S // prepared statement handle
 		tclStepEmulated(db, "S", "SELECT * FROM t1 WHERE a=? AND b>?")
 	}
@@ -741,7 +741,7 @@ func Test_analyze3(t *testing.T) {
 			t.Errorf("exec error: %v\n  sql: %s", _res.Error, "ANALYZE")
 		}
 		// prepared S: SELECT * FROM t1 WHERE a=? AND b>? (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
 		_ = S // prepared statement handle
 		tclStepEmulated(db, "S", "SELECT * FROM t1 WHERE a=? AND b>?")
 	}
@@ -758,7 +758,7 @@ func Test_analyze3(t *testing.T) {
 	}
 	{ // "analyze3-4.3.1" (prepare-step internals; SQL side effects only)
 		// prepared S: SELECT * FROM t1 WHERE a=? AND b>? (bind/step emulation)
-		tclPrepareStep(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
+		tclPrepareOnly(db, "SELECT * FROM t1 WHERE a=? AND b>?", "S")
 		_ = S // prepared statement handle
 		_res = db.Exec(" CREATE TABLE t2(d, e, f) ")
 		if _res.Error != nil {

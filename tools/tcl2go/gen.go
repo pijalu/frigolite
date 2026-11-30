@@ -144,6 +144,7 @@ func generateTestFile(base string, src string, testDir string) (filename string,
 			activeAssignedVars = append(activeAssignedVars, gv)
 		}
 	}
+	deferredPrepareVars = collectDeferredPrepareVars(cmds)
 	sqliteTargets := collectSqlite3Targets(cmds)
 	knownGlobals := knownGlobalVars()
 	incrOnly := collectIncrOnlyVars(cmds)

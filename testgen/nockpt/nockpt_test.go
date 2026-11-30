@@ -205,7 +205,7 @@ func Test_nockpt(t *testing.T) {
 			}
 		}
 		// prepared stmt: SELECT * FROM t1 (bind/step emulation)
-		tclPrepareStep(db1, "SELECT * FROM t1", "stmt")
+		tclPrepareOnly(db1, "SELECT * FROM t1", "stmt")
 		_ = stmt // prepared statement handle
 		// sqlite3_close_v2 $::db1 (unsupported command, not transpiled)
 		{

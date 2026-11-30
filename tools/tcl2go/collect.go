@@ -87,6 +87,93 @@ func collectSetVars(cmds [][]tcl.RawWord) []string {
 	return c.names
 }
 
+// collectDeferredPrepareVars finds statement handles that TCL prepares but
+// does not step before an intervening SQL command. The legacy runtime helper
+// must not step these at prepare time: sqlite3_prepare alone holds no read
+// transaction, so DDL between prepare and step is legal (schema.test 1.3).
+func collectDeferredPrepareVars(cmds [][]tcl.RawWord) map[string]bool {
+	result := make(map[string]bool)
+	for i, cmd := range cmds {
+		if len(cmd) == 0 {
+			continue
+		}
+		collectDeferredPrepareAt(result, cmds, i, cmd)
+		collectDeferredPrepareVarsBodies(result, cmd)
+	}
+	return result
+}
+
+// collectDeferredPrepareAt records one prepare command when a DDL command
+// runs before the first step of its handle.
+func collectDeferredPrepareAt(result map[string]bool, cmds [][]tcl.RawWord, i int, cmd []tcl.RawWord) {
+	name, ok := prepareHandleFromCmd(cmd)
+	if !ok {
+		return
+	}
+	for _, later := range cmds[i+1:] {
+		if stepHandleFromCmd(later) == name {
+			return
+		}
+		if commandRunsSQL(later) {
+			result[name] = true
+			return
+		}
+	}
+}
+
+// collectDeferredPrepareVarsBodies recurses into braced sub-bodies so a
+// prepare/step pair inside do_test or if blocks is seen in one command list.
+func collectDeferredPrepareVarsBodies(result map[string]bool, cmd []tcl.RawWord) {
+	for _, w := range cmd {
+		if !w.Braced || len(w.Text) < 10 {
+			continue
+		}
+		sub := parseCommands(w.Text)
+		if len(sub) == 0 {
+			continue
+		}
+		for name, deferred := range collectDeferredPrepareVars(sub) {
+			if deferred {
+				result[name] = true
+			}
+		}
+	}
+}
+
+// prepareHandleFromCmd recognises `set STMT [sqlite3_prepare ...]`.
+func prepareHandleFromCmd(cmd []tcl.RawWord) (string, bool) {
+	if len(cmd) < 2 || cmd[0].Text != "set" {
+		return "", false
+	}
+	raw := cmd[len(cmd)-1].Text
+	if !strings.Contains(raw, "sqlite3_prepare") {
+		return "", false
+	}
+	return strings.TrimPrefix(cmd[1].Text, "::"), true
+}
+
+// stepHandleFromCmd recognises `sqlite3_step $STMT` / `sqlite3_step $::STMT`.
+func stepHandleFromCmd(cmd []tcl.RawWord) string {
+	if len(cmd) < 2 || (cmd[0].Text != "sqlite3_step" && cmd[0].Text != "step") {
+		return ""
+	}
+	return strings.TrimLeft(cmd[1].Text, "$:")
+}
+
+// commandRunsSQL reports whether a command can execute SQL between prepare
+// and the first step.
+func commandRunsSQL(cmd []tcl.RawWord) bool {
+	for _, w := range cmd {
+		u := strings.ToUpper(w.Text)
+		for _, kw := range []string{"CREATE ", "DROP ", "ALTER ", "INSERT ", "UPDATE ", "DELETE "} {
+			if strings.Contains(u, kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // registerArrayMapVar records a wholesale-populated array (`array set NAME
 // {...}`) unless namespaced or not a valid Go identifier.
 func registerArrayMapVar(result map[string]bool, name string) {

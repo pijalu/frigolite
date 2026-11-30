@@ -430,6 +430,21 @@ func sqliteErrCodeNum(code string) int {
 	return 1
 }
 
+// tclPrepareOnly mirrors sqlite3_prepare without the legacy emulation's
+// automatic first step. A prepared-but-not-stepped statement holds no read
+// transaction, so intervening DDL is legal (schema.test 1.3 / 2.1).
+func tclPrepareOnly(db *frigolite.DB, sqlText, name string) {
+	if db == nil {
+		return
+	}
+	stmt, err := db.Prepare(sqlText)
+	if err != nil {
+		return
+	}
+	tclPrepared[name] = stmt
+	tclLastStep[name] = &tclStepState{r: &frigolite.Result{}}
+}
+
 func tclPrepareStep(db *frigolite.DB, sqlText, name string) {
 	if db == nil { return }
 	stmt, err := db.Prepare(sqlText)

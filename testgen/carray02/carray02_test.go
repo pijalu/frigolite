@@ -95,7 +95,7 @@ func Test_carray02(t *testing.T) {
 	_ = testprefix // suppress unused warning
 	// proc definition (not transpiled)
 	// prepared STMT: SELECT value, value IS NULL FROM carray(?) (bind/step emulation)
-	tclPrepareStep(db, "SELECT value, value IS NULL FROM carray(?)", "STMT")
+	tclPrepareOnly(db, "SELECT value, value IS NULL FROM carray(?)", "STMT")
 	TAIL = tclSqlTail("SELECT value, value IS NULL FROM carray(?)")
 	_ = TAIL // suppress unused warning
 	_ = STMT // prepared statement handle
@@ -106,7 +106,7 @@ func Test_carray02(t *testing.T) {
 	tclFinalizePrepared("STMT")
 	// sqlite3_finalize $STMT
 	// prepared STMT: SELECT value FROM carray(?) (bind/step emulation)
-	tclPrepareStep(db, "SELECT value FROM carray(?)", "STMT")
+	tclPrepareOnly(db, "SELECT value FROM carray(?)", "STMT")
 	TAIL = tclSqlTail("SELECT value FROM carray(?)")
 	_ = TAIL // suppress unused warning
 	_ = STMT // prepared statement handle
@@ -148,7 +148,7 @@ func Test_carray02(t *testing.T) {
 		_ = _idx2
 			{ // "2.2." + tn (prepare-step internals; SQL side effects only)
 				// prepared STMT: $sql (bind/step emulation)
-				tclPrepareStep(db, sql, "STMT")
+				tclPrepareOnly(db, sql, "STMT")
 				TAIL = tclSqlTail(sql)
 				_ = TAIL // suppress unused warning
 				_ = STMT // prepared statement handle
@@ -171,7 +171,7 @@ func Test_carray02(t *testing.T) {
 			_ = _idx3
 				{ // "2.3." + tn (prepare-step internals; SQL side effects only)
 					// prepared STMT: $sql (bind/step emulation)
-					tclPrepareStep(db, sql, "STMT")
+					tclPrepareOnly(db, sql, "STMT")
 					TAIL = tclSqlTail(sql)
 					_ = TAIL // suppress unused warning
 					_ = STMT // prepared statement handle
@@ -194,7 +194,7 @@ func Test_carray02(t *testing.T) {
 				_ = _idx4
 					{ // "2.4." + tn (prepare-step internals; SQL side effects only)
 						// prepared STMT: SELECT * FROM carray(?1) AS a, carray(?2) AS b WHERE a.value=b.value (bind/step emulation)
-						tclPrepareStep(db, "SELECT * FROM carray(?1) AS a, carray(?2) AS b WHERE a.value=b.value", "STMT")
+						tclPrepareOnly(db, "SELECT * FROM carray(?1) AS a, carray(?2) AS b WHERE a.value=b.value", "STMT")
 						TAIL = tclSqlTail("SELECT * FROM carray(?1) AS a, carray(?2) AS b WHERE a.value=b.value")
 						_ = TAIL // suppress unused warning
 						_ = STMT // prepared statement handle
@@ -260,7 +260,7 @@ func Test_carray02(t *testing.T) {
 				}
 				{ // do_test "3.1"
 					// prepared STMT: SELECT * FROM carray(?, 5, 'apples') (bind/step emulation)
-					tclPrepareStep(db, "SELECT * FROM carray(?, 5, 'apples')", "STMT")
+					tclPrepareOnly(db, "SELECT * FROM carray(?, 5, 'apples')", "STMT")
 					T = tclSqlTail("SELECT * FROM carray(?, 5, 'apples')")
 					_ = T // suppress unused warning
 					_ = STMT // prepared statement handle

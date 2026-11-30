@@ -189,6 +189,12 @@ func resetPreparedState() { activePreparedState = nil }
 // assigned) must not be rewritten into sqlLiteral() substitutions.
 var activeAssignedVars []string
 
+// deferredPrepareVars holds TCL statement-handle variables whose first
+// sqlite3_step comes AFTER an intervening DDL/execsql command. TCL prepare
+// alone does not start a read transaction, so the generated helper must not
+// step at prepare time for these handles (schema.test 1.3 / 2.1).
+var deferredPrepareVars map[string]bool
+
 // isDBHandleVar reports whether goVar names a Go *frigolite.DB connection
 // variable rather than a TCL connection-NAME string. Proc parameters that
 // shadow a preamble connection (e_dropview's `{{db db}}`) have no separate
