@@ -397,6 +397,14 @@ func quoteFixSQLWithColumns(sqlStr string, colSet map[string]bool) string {
 	var b strings.Builder
 	b.Grow(len(sqlStr))
 	for i := 0; i < len(sqlStr); i++ {
+		// Comments, string literals and non-double-quoted identifiers are
+		// opaque: SQLite's quotefix walks parse tokens, so a double quote
+		// inside a comment or literal must never be rewritten.
+		if end, ok := sqlOpaqueSpanEnd(sqlStr, i); ok {
+			b.WriteString(sqlStr[i:end])
+			i = end - 1
+			continue
+		}
 		if sqlStr[i] != '"' {
 			b.WriteByte(sqlStr[i])
 			continue
@@ -417,6 +425,64 @@ func quoteFixSQLWithColumns(sqlStr string, colSet map[string]bool) string {
 		i = next
 	}
 	return b.String()
+}
+
+// sqlOpaqueSpanEnd returns the exclusive end of an opaque span starting at i:
+// a line comment, a block comment, a single-quoted string literal, or a
+// backtick/bracket-quoted identifier. The bool is false when sqlStr[i] starts
+// none of those, so callers keep their own token handling.
+func sqlOpaqueSpanEnd(sqlStr string, i int) (int, bool) {
+	switch sqlStr[i] {
+	case '\'':
+		return quotedSpanEndWith(sqlStr, i, '\''), true
+	case '`':
+		return quotedSpanEndWith(sqlStr, i, '`'), true
+	case '[':
+		if end := strings.IndexByte(sqlStr[i+1:], ']'); end >= 0 {
+			return i + 1 + end + 1, true
+		}
+		return len(sqlStr), true
+	}
+	return sqlCommentSpanEnd(sqlStr, i)
+}
+
+// sqlCommentSpanEnd returns the exclusive end of the line or block comment
+// starting at i. The bool is false when sqlStr[i] starts no comment.
+func sqlCommentSpanEnd(sqlStr string, i int) (int, bool) {
+	switch sqlStr[i] {
+	case '-':
+		if i+1 < len(sqlStr) && sqlStr[i+1] == '-' {
+			if end := strings.IndexByte(sqlStr[i+2:], '\n'); end >= 0 {
+				return i + 2 + end + 1, true
+			}
+			return len(sqlStr), true
+		}
+	case '/':
+		if i+1 < len(sqlStr) && sqlStr[i+1] == '*' {
+			if end := strings.Index(sqlStr[i+2:], "*/"); end >= 0 {
+				return i + 2 + end + 2, true
+			}
+			return len(sqlStr), true
+		}
+	}
+	return i, false
+}
+
+// quotedSpanEndWith returns the exclusive end of a <q>...<q> span whose
+// opening quote is at i, honouring the doubled-quote escape.
+func quotedSpanEndWith(sqlStr string, i int, q byte) int {
+	end := i + 1
+	for end < len(sqlStr) {
+		if sqlStr[end] == q {
+			if end+1 < len(sqlStr) && sqlStr[end+1] == q {
+				end += 2
+				continue
+			}
+			return end + 1
+		}
+		end++
+	}
+	return len(sqlStr)
 }
 
 // quotedTokenEnd finds the closing double quote starting at i, treating "" as

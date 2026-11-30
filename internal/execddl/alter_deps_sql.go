@@ -425,6 +425,7 @@ func assembleCreateTableSQL(tableName string, colDefs []sql.ColumnDef, constrain
 // references: for "a+10, b*5.0, xyz" it yields [a, 10, b, 5, 0, xyz]
 // (numeric literals are later skipped as non-columns).
 func extractIdentifierTokens(s string) []string {
+	s = maskNonIdentifierSpans(s)
 	var out []string
 	var cur []rune
 	flush := func() {
@@ -461,6 +462,40 @@ func extractIdentifierTokens(s string) []string {
 	}
 	flush()
 	return out
+}
+
+// maskNonIdentifierSpans blanks single-quoted string literals and line/block
+// comments so the bare-token scanner never validates their content as a column
+// reference ('lit"x' has no column lit).
+func maskNonIdentifierSpans(s string) string {
+	if !strings.ContainsAny(s, "'-/") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if end, ok := nonIdentifierSpanEnd(s, i); ok {
+			b.WriteString(strings.Repeat(" ", end-i))
+			i = end
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// nonIdentifierSpanEnd returns the exclusive end of a span starting at i that
+// can never contribute identifiers to a SELECT list: a single-quoted string
+// literal or a line/block comment. The bool is false for every other byte.
+func nonIdentifierSpanEnd(s string, i int) (int, bool) {
+	switch s[i] {
+	case '\'':
+		return quotedSpanEndWith(s, i, '\''), true
+	case '-', '/':
+		return sqlCommentSpanEnd(s, i)
+	}
+	return i, false
 }
 
 // isIdentTokenRune reports whether a rune can be part of a bare SQL token
