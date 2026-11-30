@@ -173,10 +173,26 @@
   known unresolved-recursion note. No harness run needed (engine untouched;
   WP5 `NEW=0 GONE=20` still applies).
 
+## WP8 partial state (2026-11-30)
+
+- `schema`/`schema2` fixed as a converter artifact: `tclPrepareOnly` helper
+  emitted when DDL runs between prepare and first step. Generated `schema`,
+  `schema2`, plus collateral `nockpt`, `analyze3`, `carray02`, `tkt1644`,
+  `zeroblob` green.
+- `altertab3` fixed in engine: `collectIndexRanges` now walks `Terms`;
+  `normalizeRenameRanges` drops empty-IN bare operand ranges and dedupes
+  identical spans across AST/token paths. Native pin
+  `frigolite_wp8_rename_pin_test.go` plus `altertab`, `altertab2`,
+  `altertab3` green.
+- Still failing: `altercol` 23.13 (failed rename leaves partial trigger
+  rewrite), `altercorrupt` (corrupt error text), `journal2`/`jrnlmode`
+  (journal file lifecycle).
+
 ## Restart point
 
-1. WP7 is the next coherent unit to commit; resume at `t9` (WP8 DDL/state).
-2. Continue with planner/QPN residue in plan order.
+1. WP8 is in progress; resume with `altercol` atomicity, then corrupt error
+   text, then journal lifecycle.
+2. WP9 planner/QPN residue follows WP8.
 
 ## Decisions
 

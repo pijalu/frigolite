@@ -124,6 +124,12 @@ func collectIndexRanges(s *sql.CreateIndexStmt, ctx *RenameContext, ranges *[]Re
 	if s.Where != nil {
 		collectExprRange(s.Where, ctx, ranges)
 	}
+	// Expression index keys live in Terms, not Where. RENAME COLUMN must
+	// rewrite column refs inside them (altertab3-8.2.2's
+	// LIKELIHOOD(c0,1.0) IN ()), just as for a partial-index WHERE.
+	for _, term := range s.Terms {
+		collectExprRange(term.Expr, ctx, ranges)
+	}
 }
 
 // collectTableRanges collects the CREATE TABLE name and walks column
@@ -443,7 +449,7 @@ func ApplyContextRenames(sqlText string, ranges []RenameRange, ctx *RenameContex
 	if len(ranges) == 0 {
 		return sqlText
 	}
-	sorted := append([]RenameRange(nil), ranges...)
+	sorted := append([]RenameRange(nil), normalizeRenameRanges(sqlText, ranges)...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Start > sorted[j].Start })
 	result := sqlText
 	for _, r := range sorted {
@@ -470,10 +476,76 @@ func quoteIdentifier(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
+// normalizeRenameRanges drops ranges SQLite leaves untouched and collapses
+// duplicates reported by both the AST walker and a token-level fallback.
+func normalizeRenameRanges(sqlText string, ranges []RenameRange) []RenameRange {
+	filtered := dropEmptyInOperandRanges(sqlText, ranges)
+	seen := make(map[RenameRange]bool, len(filtered))
+	unique := make([]RenameRange, 0, len(filtered))
+	for _, r := range filtered {
+		if seen[r] {
+			continue
+		}
+		seen[r] = true
+		unique = append(unique, r)
+	}
+	return unique
+}
+
+// dropEmptyInOperandRanges removes ranges for a bare column operand of an
+// empty IN / NOT IN list. SQLite deliberately leaves "b IN ()" unchanged on
+// RENAME COLUMN (altertab3-3.2), but does descend into a function operand
+// such as LIKELIHOOD(c0,1.0) IN () (altertab3-8.2.2). Filtering at apply
+// time covers both the AST walker and the token-level view fallback.
+func dropEmptyInOperandRanges(sqlText string, ranges []RenameRange) []RenameRange {
+	tokenizer := sql.NewTokenizer(sqlText)
+	var tokens []sql.Token
+	for {
+		tok := tokenizer.Next()
+		if tok.Type == sql.TokenEOF || tok.Type == sql.TokenError {
+			break
+		}
+		tokens = append(tokens, tok)
+	}
+	kept := make([]RenameRange, 0, len(ranges))
+	for _, r := range ranges {
+		idx := tokenIndexOfRange(tokens, r)
+		if idx >= 0 && isEmptyInListOperand(tokens, idx) {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept
+}
+
+// tokenIndexOfRange returns the token index whose byte span is r, or -1.
+func tokenIndexOfRange(tokens []sql.Token, r RenameRange) int {
+	for i, tok := range tokens {
+		if tok.Pos == r.Start && tok.End == r.End {
+			return i
+		}
+	}
+	return -1
+}
+
+// isEmptyInListOperand reports whether tokens[i] is the bare left operand of
+// an empty IN / NOT IN list.
+func isEmptyInListOperand(tokens []sql.Token, i int) bool {
+	j := i + 1
+	if j < len(tokens) && strings.EqualFold(tokens[j].Value, "NOT") {
+		j++
+	}
+	if j+2 >= len(tokens) || !strings.EqualFold(tokens[j].Value, "IN") {
+		return false
+	}
+	return tokens[j+1].Type == sql.TokenLParen && tokens[j+2].Type == sql.TokenRParen
+}
+
 func ApplyRenames(sqlText string, ranges []RenameRange, replacement string) string {
 	if len(ranges) == 0 {
 		return sqlText
 	}
+	ranges = normalizeRenameRanges(sqlText, ranges)
 
 	// Sort ranges in reverse order (to not invalidate offsets)
 	sorted := make([]RenameRange, len(ranges))

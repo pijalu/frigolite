@@ -3569,3 +3569,13 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
 - tcl2go: a skipped pure-SELECT test with no schema side effects must carry a
   `(no-side-effects)` marker all the way to the skip emitter; otherwise a
   500k-row stress query still runs for minutes under a no-op test.
+- TCL `sqlite3_prepare` does not start a read transaction. A generated helper
+  that steps at prepare time makes a later DDL report "database table is
+  locked"; emit a prepare-only helper when DDL runs before the first step.
+- RENAME COLUMN on `b IN ()` leaves the bare column operand unchanged, but
+  still renames columns nested in a function operand of the same empty IN
+  list. Filter empty-IN bare ranges at apply time (covers AST and token
+  fallbacks), and dedupe identical ranges: AST + token fallback can both
+  report the same token, which otherwise renames it twice.
+- An expression index's key expressions live in `Terms`, not `Where`; a
+  rename walker that only visits `Where` misses `LIKELIHOOD(c0,1.0) IN ()`.
