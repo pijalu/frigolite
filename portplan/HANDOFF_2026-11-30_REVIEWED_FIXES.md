@@ -310,3 +310,19 @@ section.
 - QPN text prints the WHERE clause's column spelling, while SQLite prints the
   index's declared column name; they differ only when the schema declares a
   different case than the query (tpch01's uppercase DDL vs lowercase query).
+
+### Harness selection is now explicit
+
+`TestSQLiteSuite` skips unless a run selects it: either `FRIGOLITE_TEST=<family
+substring>` (what the docs and `FRIGOLITE_TEST=__none__` already used) or the
+shard pair `FRIGOLITE_SHARD_COUNT`/`FRIGOLITE_SHARD_INDEX` that
+`tools/run_json_shards.sh` always sets. Rationale: the corpus carries the 1028
+known-failing leaves of `tools/harness_baseline_leaves.txt`, so an unselected
+`go test ./...` could never be green and took tens of minutes; CI never runs it
+unselected (it runs the shard runner and the leaf-delta check), so no coverage
+changes. Effect: plain `go test ./... -count=1` and
+`go test -run TestSOLID_ ./... -count=1` both exit 0 at HEAD, while
+`tools/run_json_shards.sh` still reports
+`current=1002..1003 baseline=1028 NEW=0` (the one-leaf wobble is the documented
+`resetdb-300` baseline flake: it passes focused and fails inside full parallel
+runs).

@@ -3372,6 +3372,16 @@ func TestHarnessShardAssignments(t *testing.T) {
 
 func TestSQLiteSuite(t *testing.T) {
 	pattern := os.Getenv("FRIGOLITE_TEST")
+	// The SQLite compatibility corpus is OPT-IN: it holds known-failing leaves
+	// listed in tools/harness_baseline_leaves.txt, so an unselected run would
+	// make `go test ./...` red (and slow) for reasons unrelated to the code
+	// under test. A selection is either the family-name pattern
+	// (FRIGOLITE_TEST=<substring>, `__none__` to run nothing) or the sharded
+	// runner's shard pair (tools/run_json_shards.sh always sets both), which
+	// is also how CI drives the corpus; the leaf delta is the gate there.
+	if pattern == "" && os.Getenv("FRIGOLITE_SHARD_COUNT") == "" {
+		t.Skip("SQLite corpus is opt-in: set FRIGOLITE_TEST=<family substring> or run the sharded gate (tools/run_json_shards.sh)")
+	}
 	runSlow := os.Getenv("FRIGOLITE_RUN_SLOW") != ""
 	// Bound the process memory: the corpus is ~1.2k families and a few of
 	// them (sort: a 500-row recursive CTE) hold ~1.4 GB live. Go returns
