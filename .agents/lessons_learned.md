@@ -111,6 +111,16 @@ appending.
   FAILURE as "no result", never "0 failures" (it once installed 13
   unverified fixtures).
 - **Detached full-gate wait time is investigation time**: do not sit idle polling. While the suite runs, diff failure-name sets, read the failing families, inspect source alongside the SQLite oracle, run non-conflicting checks, and draft the handoff/plan update. Never edit engine code or regenerate fixtures during the run — that invalidates the result — and poll only when no useful non-conflicting work remains.
+- A CPU profile share is a RANK, not a ceiling: the count-star map lookup
+  was attributed ~16% of per-page cost, but replacing `map[uint32]*Page`
+  with a direct `[]*Page` index (nil slot = miss, no trailing trim) measured
+  2.4× on a phase-isolated A/B — the whole ReadPage hit path got cheaper.
+  Measure in the TARGET window before bounding a lever by its profile share.
+- A resumed uncommitted refactor that does not compile is a SINGLE unit:
+  write the plan, convert every site (including struct literals and test
+  accessors), then pass the full gate set; do not salvage piecemeal after a
+  failed gate. A stale direct-field grep is not enough — search `field:`
+  struct literals too.
 - Go gotchas with blast radius: an untyped constant returned as
   `interface{}` boxes as `int`, not `int64` — always `int64(0)` in engine
   helpers returning `interface{}`. `os.SameFile` type-asserts `*os.fileStat`

@@ -6,9 +6,9 @@
 //
 //   - Each participating journal carries a trailing POINTER block appended by
 //     writeSuperJournal during CommitPhaseOne:
-//	     [4-byte SJ page-number sentinel (PAGER_SJ_PGNO)][name bytes]
-//	     [4-byte name length][4-byte checksum (sum of the name bytes)]
-//	     [8-byte aJournalMagic]
+//     [4-byte SJ page-number sentinel (PAGER_SJ_PGNO)][name bytes]
+//     [4-byte name length][4-byte checksum (sum of the name bytes)]
+//     [8-byte aJournalMagic]
 //     readSuperJournal reads it from the FILE TAIL: length at szJ-16,
 //     checksum at szJ-12, magic at szJ-8, name at szJ-16-len.
 //

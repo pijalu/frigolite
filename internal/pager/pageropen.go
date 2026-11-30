@@ -63,7 +63,6 @@ func openPager(path string, pageSize uint32, forceReadOnly bool) (*Pager, error)
 		pageSize:     pageSize,
 		file:         newFaultFile(file), // the TEST io-error injector seam
 		mux:          mux,
-		pages:        make(map[uint32]*Page),
 		dirty:        make(map[uint32]bool),
 		fileSize:     info.Size(),
 		shmID:        atomic.AddUint64(&theShmIDSeq, 1),
@@ -453,7 +452,6 @@ func OpenInMemory(pageSize uint32) *Pager {
 		walSyncFlags:          WALSyncFull,
 		pageSize:              pageSize,
 		file:                  nil,
-		pages:                 make(map[uint32]*Page),
 		dirty:                 make(map[uint32]bool),
 		numPages:              0,
 		header:                dh.Encode(),

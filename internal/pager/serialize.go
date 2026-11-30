@@ -24,7 +24,7 @@ func (p *Pager) Serialize() []byte {
 	out := make([]byte, int64(n)*int64(p.pageSize))
 	for pgno := uint32(1); pgno <= n; pgno++ {
 		dst := out[int64(pgno-1)*int64(p.pageSize) : int64(pgno)*int64(p.pageSize)]
-		if pg, ok := p.pages[pgno]; ok && pg != nil && len(pg.Data) > 0 {
+		if pg := p.cachedPage(pgno); pg != nil && len(pg.Data) > 0 {
 			copy(dst, pg.Data)
 			if pgno == 1 && len(p.header) >= HeaderSize && len(dst) >= HeaderSize {
 				copy(dst[:HeaderSize], p.header)
@@ -47,7 +47,7 @@ func (p *Pager) Deserialize(img []byte, maxSize int64, readOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(img) == 0 {
-		p.pages = make(map[uint32]*Page)
+		p.pageDir = nil
 		p.clearDirtySetLocked()
 		p.numPages = 0
 		p.headerCorrupt = false
@@ -72,7 +72,7 @@ func (p *Pager) Deserialize(img []byte, maxSize int64, readOnly bool) error {
 	hdr := make([]byte, HeaderSize)
 	copy(hdr, img[:HeaderSize])
 	if _, perr := storage.ParseHeader(hdr); perr != nil {
-		p.pages = make(map[uint32]*Page)
+		p.pageDir = nil
 		p.clearDirtySetLocked()
 		p.numPages = n
 		p.header = append([]byte(nil), hdr...)
@@ -85,11 +85,11 @@ func (p *Pager) Deserialize(img []byte, maxSize int64, readOnly bool) error {
 		// non-database returns ok, integrity_check reports NOTADB).
 		return nil
 	}
-	p.pages = make(map[uint32]*Page, n)
+	p.pageDir = nil
 	for pgno := uint32(1); pgno <= n; pgno++ {
 		src := img[int64(pgno-1)*int64(p.pageSize) : int64(pgno)*int64(p.pageSize)]
 		pg := &Page{PageNum: pgno, Data: append([]byte(nil), src...)}
-		p.pages[pgno] = pg
+		p.setCachedPage(pgno, pg)
 	}
 	p.clearDirtySetLocked()
 	p.numPages = n

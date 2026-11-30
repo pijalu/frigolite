@@ -118,7 +118,7 @@ func (p *Pager) allocateExtendLocked() *Page {
 			Data:    make([]byte, p.pageSize),
 			PageNum: p.numPages,
 		}
-		p.pages[pending.PageNum] = pending
+		p.setCachedPage(pending.PageNum, pending)
 		p.markDirtyLocked(pending.PageNum)
 		p.numPages++
 	}
@@ -132,7 +132,7 @@ func (p *Pager) allocateExtendLocked() *Page {
 			Data:    make([]byte, p.pageSize),
 			PageNum: p.numPages,
 		}
-		p.pages[ptr.PageNum] = ptr
+		p.setCachedPage(ptr.PageNum, ptr)
 		p.markDirtyLocked(ptr.PageNum)
 		p.numPages++
 		// btree.c:6758 — re-check the pending byte after the ptrmap skip.
@@ -172,11 +172,11 @@ func (p *Pager) allocateExtendLocked() *Page {
 		if len(p.header) >= 32 {
 			binary.BigEndian.PutUint32(p.header[28:32], p.numPages)
 		}
-		if pg1, ok := p.pages[1]; ok && pg1 != nil && len(pg1.Data) >= 32 {
+		if pg1 := p.cachedPage(1); pg1 != nil && len(pg1.Data) >= 32 {
 			binary.BigEndian.PutUint32(pg1.Data[28:32], p.numPages)
 		}
 	}
-	p.pages[pg.PageNum] = pg
+	p.setCachedPage(pg.PageNum, pg)
 	p.markDirtyLocked(pg.PageNum)
 	return pg
 }
@@ -246,9 +246,9 @@ func (p *Pager) ReadPage(pageNum uint32) (*Page, error) {
 		return nil, fmt.Errorf("%w (lock-byte page %d)", ErrCorruptPage, pageNum)
 	}
 	p.mu.RLock()
-	pg, ok := p.pages[pageNum]
+	pg := p.cachedPage(pageNum)
 	p.mu.RUnlock()
-	if ok {
+	if pg != nil {
 		p.auditReadTouch(pg)
 		p.cacheStatHitN.Add(1)
 		return pg, nil
@@ -256,8 +256,7 @@ func (p *Pager) ReadPage(pageNum uint32) (*Page, error) {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, hit := p.pages[pageNum]
-	if !hit {
+	if p.cachedPage(pageNum) == nil {
 		// Cache miss with content wanted (pager.c sqlite3PagerAcquire's
 		// pcache-miss branch: PAGER_STAT_MISS increments right before
 		// readDbPage). Only the content-acquire path counts — the open-time
@@ -273,7 +272,7 @@ func (p *Pager) ReadPage(pageNum uint32) (*Page, error) {
 
 // readPageLocked reads a page; the caller must hold p.mu for writing.
 func (p *Pager) readPageLocked(pageNum uint32) (*Page, error) {
-	if pg, ok := p.pages[pageNum]; ok {
+	if pg := p.cachedPage(pageNum); pg != nil {
 		return pg, nil
 	}
 	if pageNum > p.numPages {
@@ -296,7 +295,7 @@ func (p *Pager) readPageLocked(pageNum uint32) (*Page, error) {
 		p.invalidateCookieCacheLocked()
 		p.invalidateFreelistSetLocked()
 	}
-	p.pages[pageNum] = pg
+	p.setCachedPage(pageNum, pg)
 	p.auditRecordReadLocked(pg)
 	return pg, nil
 }
@@ -418,7 +417,7 @@ func (p *Pager) FileInfo() (os.FileInfo, bool) {
 func (p *Pager) InvalidateCache() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.pages = make(map[uint32]*Page)
+	p.pageDir = nil
 	if p.wal != nil {
 		// Refresh the shared wal-index header (recovering it when another
 		// connection left it unparsable) and rebuild the header/page-count
@@ -479,7 +478,7 @@ func (p *Pager) walIndexRefreshLocked() (bool, error) {
 		// pager.c pagerBeginReadTransaction (L3257-3261) drops the cache on
 		// a FAILED read-transaction open as well as a changed one — a
 		// failed snapshot open must not leave snapshot-era pages cached.
-		p.pages = make(map[uint32]*Page)
+		p.pageDir = nil
 		p.header = nil
 		p.invalidateCookieCacheLocked()
 		return false, err
@@ -500,7 +499,7 @@ func (p *Pager) walIndexRefreshLocked() (bool, error) {
 		// through the wal-index read path so ValidateHeader and the schema
 		// reload see the committed image (SQLite's shared lock re-reads
 		// page 1 after walIndexReadHdr reports a change).
-		p.pages = make(map[uint32]*Page)
+		p.pageDir = nil
 		p.header = nil
 		p.invalidateCookieCacheLocked()
 		if p.numPages > 0 {
@@ -508,7 +507,7 @@ func (p *Pager) walIndexRefreshLocked() (bool, error) {
 				// The wal-index may reference frames the -wal lost to an
 				// external truncation: leave the cache empty and let the
 				// next read surface the error.
-				delete(p.pages, 1)
+				p.clearCachedPage(1)
 			}
 		}
 	}
@@ -560,7 +559,7 @@ func (p *Pager) WritePage(pg *Page) error {
 		p.mu.Unlock()
 		return err
 	}
-	p.pages[pg.PageNum] = pg
+	p.setCachedPage(pg.PageNum, pg)
 	p.markDirtyLocked(pg.PageNum)
 	// Open the rollback journal eagerly on the first write so a ROLLBACK
 	// before COMMIT can replay the BEFORE images. openRollbackJournalLocked

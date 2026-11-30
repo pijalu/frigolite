@@ -145,9 +145,13 @@ func (p *Pager) journalTruncateTailLocked(n uint32) {
 // truncateCachePagesLocked evicts every cached page above the new page count
 // (the cache half of pager.c pager_truncate_image). Caller holds p.mu.
 func (p *Pager) truncateCachePagesLocked(n uint32) {
-	for pgno := range p.pages {
+	for i, pg := range p.pageDir {
+		if pg == nil {
+			continue
+		}
+		pgno := uint32(i + 1)
 		if pgno > n {
-			delete(p.pages, pgno)
+			p.clearCachedPage(pgno)
 			delete(p.dirty, pgno)
 		}
 	}
@@ -206,7 +210,7 @@ func (p *Pager) truncateHeaderCountsLocked(n uint32) {
 		}
 	}
 	if p.header != nil {
-		if pg, ok := p.pages[1]; ok && pg != nil {
+		if pg := p.cachedPage(1); pg != nil {
 			copy(pg.Data[:HeaderSize], p.header)
 		}
 	}
@@ -237,7 +241,7 @@ func (p *Pager) flushTruncateHeaderLocked(n uint32) error {
 	}
 	trunk := binary.BigEndian.Uint32(p.header[32:36])
 	if trunk > 0 && trunk <= n {
-		if pg, ok := p.pages[trunk]; ok && pg != nil {
+		if pg := p.cachedPage(trunk); pg != nil {
 			off := int64(trunk-1) * int64(p.pageSize)
 			if _, err := p.file.WriteAt(pg.Data, off); err != nil {
 				return fmt.Errorf("pager: truncate: write trunk page %d: %w", trunk, err)
@@ -297,7 +301,7 @@ func (p *Pager) cacheFlushWAL() error {
 	order := p.flushOrderLocked()
 	pages := make([]*Page, 0, len(order))
 	for _, pageNum := range order {
-		if pg := p.pages[pageNum]; pg != nil {
+		if pg := p.cachedPage(pageNum); pg != nil {
 			pages = append(pages, pg)
 		}
 	}
@@ -321,7 +325,7 @@ func cacheFlushMaxEnd(order []uint32, pageSize uint32) int64 {
 // flushed (the stamp refresh keys off that).
 func (p *Pager) cacheFlushWritePages(order []uint32) (flushedPage1 bool, err error) {
 	for _, pageNum := range order {
-		pg := p.pages[pageNum]
+		pg := p.cachedPage(pageNum)
 		if pg == nil {
 			continue
 		}
@@ -527,7 +531,7 @@ func (p *Pager) growHeaderSizeLocked(pageNum uint32) {
 	// cache holds a separate copy of pg.Data[0:100] from the
 	// original Open() read (pager.c pager_write_changecounter
 	// likewise mutates page 1's buffer in place at COMMIT).
-	if pg1, ok := p.pages[1]; ok && pg1 != nil {
+	if pg1 := p.cachedPage(1); pg1 != nil {
 		copy(pg1.Data[:HeaderSize], p.header)
 	}
 }
@@ -537,8 +541,8 @@ func (p *Pager) growHeaderSizeLocked(pageNum uint32) {
 // size is cached (p.fileSize) so a page write does not need an Fstat syscall
 // per page; the cache is updated whenever the file grows or is truncated.
 func (p *Pager) flushPage(pageNum uint32) error {
-	pg, ok := p.pages[pageNum]
-	if !ok {
+	pg := p.cachedPage(pageNum)
+	if pg == nil {
 		return nil
 	}
 	off := int64(pageNum-1) * int64(p.pageSize)

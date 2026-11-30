@@ -39,14 +39,18 @@ func (p *Pager) Snapshot() *PagerState {
 	// (sqllimits1-7.5: thousands of nested DML statements x a 1000-page
 	// database).
 	s := &PagerState{
-		pages:    make(map[uint32]*Page, len(p.pages)),
+		pages:    make(map[uint32]*Page, len(p.pageDir)),
 		dirty:    make(map[uint32]bool, len(p.dirty)),
 		numPages: p.numPages,
 	}
 	if p.header != nil {
 		s.header = append([]byte(nil), p.header...)
 	}
-	for n, pg := range p.pages {
+	for i, pg := range p.pageDir {
+		if pg == nil {
+			continue
+		}
+		n := uint32(i + 1)
 		cp := &Page{PageNum: pg.PageNum, Data: append([]byte(nil), pg.Data...)}
 		s.pages[n] = cp
 		if p.dirty[n] {
@@ -104,17 +108,20 @@ func (p *Pager) Restore(s *PagerState) {
 	// to disk, which still holds the snapshot-time image (pages reach the
 	// file only at commit; a mid-transaction spill is covered by the
 	// rollback journal).
-	for n, pg := range p.pages {
+	for i, pg := range p.pageDir {
+		if pg == nil {
+			continue
+		}
+		n := uint32(i + 1)
 		if _, ok := s.pages[n]; !ok {
-			delete(p.pages, n)
+			p.clearCachedPage(n)
 			delete(p.dirty, n)
-			_ = pg
 		}
 	}
-	p.pages = make(map[uint32]*Page, len(s.pages))
+	p.pageDir = nil
 	for n, pg := range s.pages {
 		cp := &Page{PageNum: pg.PageNum, Data: append([]byte(nil), pg.Data...)}
-		p.pages[n] = cp
+		p.setCachedPage(n, cp)
 	}
 	p.dirty = make(map[uint32]bool, len(s.dirty))
 	// Restored dirty pages carry earlier-statements' uncommitted writes whose

@@ -51,7 +51,7 @@ func (p *Pager) walBeginWriteLocked(cacheDroppable bool) (bool, error) {
 			// The caller must ALSO drop its schema/table caches: rowid
 			// counters derived from the pre-retry snapshot are stale.
 			adopted = w.refreshStalePinLocked() || adopted
-			p.pages = make(map[uint32]*Page)
+			p.pageDir = nil
 			p.header = nil
 			p.invalidateCookieCacheLocked()
 			continue

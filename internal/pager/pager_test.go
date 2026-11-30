@@ -134,7 +134,7 @@ func TestChainLeafPopDecrements(t *testing.T) {
 	if count != 1 {
 		t.Errorf("header.count after leaf pop = %d, want 1", count)
 	}
-	if pg, ok := p.pages[4]; ok {
+	if pg := p.cachedPage(4); pg != nil {
 		leaf0 := binary.BigEndian.Uint32(pg.Data[8:12])
 		if leaf0 != 0 {
 			t.Errorf("trunk 4 leaf slot 0 = %d, want 0", leaf0)

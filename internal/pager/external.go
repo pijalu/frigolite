@@ -121,7 +121,7 @@ func (p *Pager) attachWalLocked(w *walWriter) error {
 	if n := w.hdr.NPage; n > 0 {
 		p.numPages = n
 	}
-	p.pages = make(map[uint32]*Page)
+	p.pageDir = nil
 	p.header = nil
 	p.invalidateFreelistSetLocked()
 	if p.numPages > 0 {
@@ -145,7 +145,7 @@ func (p *Pager) applyExternalChangeLocked(vers [fileVersLen]byte, size int64) {
 	// stale pre-change image (filefmt-3.2's sql36231 DROP TABLE +
 	// header-word restore shrinks the file under the first connection).
 	// Clear the page cache too (pager.c pager_reset on external change).
-	p.pages = make(map[uint32]*Page)
+	p.pageDir = nil
 	p.header = nil
 	p.invalidateFreelistSetLocked()
 	if p.file != nil {
@@ -298,7 +298,7 @@ func (p *Pager) SetLargestRootPage(v uint32) {
 	}
 	binary.BigEndian.PutUint32(p.header[52:56], v)
 	p.markDirtyLocked(1)
-	if pg, ok := p.pages[1]; ok && pg != nil && len(pg.Data) >= HeaderSize {
+	if pg := p.cachedPage(1); pg != nil && len(pg.Data) >= HeaderSize {
 		copy(pg.Data[:HeaderSize], p.header)
 	}
 }
@@ -400,7 +400,7 @@ func (p *Pager) refreshKnownFileStampAfterFlush(page1Flushed bool) {
 		return
 	}
 	if page1Flushed {
-		if pg1, ok := p.pages[1]; ok && pg1 != nil && len(pg1.Data) >= 24+fileVersLen {
+		if pg1 := p.cachedPage(1); pg1 != nil && len(pg1.Data) >= 24+fileVersLen {
 			var vers [fileVersLen]byte
 			copy(vers[:], pg1.Data[24:24+fileVersLen])
 			p.knownFileVers = vers
@@ -502,7 +502,7 @@ func (p *Pager) ZeroFreelistChain() {
 	binary.BigEndian.PutUint32(p.header[36:40], 0)
 	p.invalidateFreelistSetLocked()
 	p.markDirtyLocked(1)
-	if pg, ok := p.pages[1]; ok && pg != nil {
+	if pg := p.cachedPage(1); pg != nil {
 		copy(pg.Data[:HeaderSize], p.header)
 	}
 }

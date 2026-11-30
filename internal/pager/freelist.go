@@ -47,7 +47,7 @@ func (p *Pager) journalPageBeforeLocked(pgno uint32) {
 // buffers). Caller holds p.mu.
 func (p *Pager) mirrorHeaderToPage1Locked() {
 	p.markDirtyLocked(1)
-	if pg, ok := p.pages[1]; ok && pg != nil {
+	if pg := p.cachedPage(1); pg != nil {
 		copy(pg.Data[:HeaderSize], p.header)
 	}
 }
@@ -57,12 +57,12 @@ func (p *Pager) mirrorHeaderToPage1Locked() {
 // immediate reuse (btreeGetUnusedPage + PAGER_GET_NOCONTENT semantics:
 // free-page content is garbage and is not journaled). Caller holds p.mu.
 func (p *Pager) grabPageLocked(pgno uint32) *Page {
-	if pg, ok := p.pages[pgno]; ok && pg != nil {
+	if pg := p.cachedPage(pgno); pg != nil {
 		p.markDirtyLocked(pgno)
 		return pg
 	}
 	pg := &Page{Data: make([]byte, p.pageSize), PageNum: pgno}
-	p.pages[pgno] = pg
+	p.setCachedPage(pgno, pg)
 	p.markDirtyLocked(pgno)
 	return pg
 }

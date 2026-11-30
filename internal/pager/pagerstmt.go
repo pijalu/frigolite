@@ -381,9 +381,13 @@ func (p *Pager) RollbackStatement(j *StmtJournal) {
 	// Drop cache pages above the restored count: allocations the statement
 	// made (and any bookkeeping pages created after its begin) are undone by
 	// the page-count restore, mirroring Restore's eviction of unknown pages.
-	for pgno := range p.pages {
+	for i, pg := range p.pageDir {
+		if pg == nil {
+			continue
+		}
+		pgno := uint32(i + 1)
 		if pgno > j.numPages {
-			delete(p.pages, pgno)
+			p.clearCachedPage(pgno)
 			delete(p.dirty, pgno)
 		}
 	}
@@ -430,18 +434,18 @@ func (p *Pager) replayStmtEntriesLocked(j *StmtJournal) {
 		switch e.kind {
 		case stmtEntMemory:
 			if cap(e.data) >= int(p.pageSize) && len(e.data) >= int(p.pageSize) {
-				p.pages[pgno] = &Page{PageNum: pgno, Data: e.data[:p.pageSize]}
+				p.setCachedPage(pgno, &Page{PageNum: pgno, Data: e.data[:p.pageSize]})
 			} else {
 				// Capture always stores exactly page-size images; this is
 				// the defensive fallback for any shape that slipped past
 				// the invariant.
-				p.pages[pgno] = &Page{PageNum: pgno, Data: append([]byte(nil), e.data...)}
+				p.setCachedPage(pgno, &Page{PageNum: pgno, Data: append([]byte(nil), e.data...)})
 			}
 			p.dirty[pgno] = true
 		case stmtEntFromFile, stmtEntAbsent:
 			// from-file images restore by eviction (the disk/WAL still holds
 			// the statement-start image); allocated pages never had one.
-			delete(p.pages, pgno)
+			p.clearCachedPage(pgno)
 			delete(p.dirty, pgno)
 		}
 	})
@@ -493,7 +497,7 @@ func (p *Pager) stmtCaptureEntryLocked(pgno uint32, top *StmtJournal) stmtEntry 
 // buffer. Caller holds p.mu.
 func (p *Pager) copyPageBytesLocked(pgno uint32) []byte {
 	buf := p.stmtImageBuf()
-	if pg, ok := p.pages[pgno]; ok && pg != nil {
+	if pg := p.cachedPage(pgno); pg != nil {
 		n := copy(buf, pg.Data)
 		if n < len(buf) {
 			clear(buf[n:]) // short page data: the tail is the zeroed fresh page

@@ -91,8 +91,8 @@ func (p *Pager) auditDirtyCheckLocked(pgno uint32) {
 	if !known {
 		return // never read under a scope: fresh allocation or internal page
 	}
-	pg, ok := p.pages[pgno]
-	if !ok || pg == nil {
+	pg := p.cachedPage(pgno)
+	if pg == nil {
 		return
 	}
 	if cur := pageHashFnv(pg.Data); cur != recorded {

@@ -1,14 +1,17 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: none — the coverage unit is COMPLETE.
-> **[portplan/PLAN_2026-11-29_INDEX_PERF.md](portplan/PLAN_2026-11-29_INDEX_PERF.md)**
-> (index/scan perf: fresh gaps, per-phase profiles, ranked levers);
-> current mid-unit handoff:
+> Current mid-unit detail: none — the pager page-directory slice is COMPLETE.
+> **[portplan/PLAN_2026-11-30_PAGE_DIRECTORY.md](portplan/PLAN_2026-11-30_PAGE_DIRECTORY.md)**
+> (complete map→slice cache index: count-star 2.4× A/B, byte-identical, gate NEW=0);
+> current handoff:
+> **[portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md](portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md)**
+> (next: index-leaf split-window buffer diet, Lever B in
+> `portplan/PLAN_2026-11-30_INDEXED_INSERT.md`);
+> previous handoff:
 > **[portplan/HANDOFF_2026-11-29_INDEX_PERF.md](portplan/HANDOFF_2026-11-29_INDEX_PERF.md)**
-> (freelist-set lever landed 1.83× on real indexed deletes; levers 2-5
-> remain — restart at lever 2, count-star per-page cost);
-> last completed handoff:
-> **[portplan/HANDOFF_2026-11-29_COVERAGE_60.md](portplan/HANDOFF_2026-11-29_COVERAGE_60.md)**
+> (freelist-set 1.83×, count parse 1.23×, update probe memo 1.089×,
+> stream-group slice 1 2.14×);
+> then **[portplan/HANDOFF_2026-11-29_COVERAGE_60.md](portplan/HANDOFF_2026-11-29_COVERAGE_60.md)**
 > (coverage ratchet closed at 67.9%, literal 60% gate, shard-runner heartbeat fix),
 > then **[portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md](portplan/HANDOFF_2026-11-27_S66_INDEX_BALANCE.md)**,
 > then **[portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md](portplan/HANDOFF_2026-11-25_TCLCONVERT_UNIT_REBASE.md)**.
@@ -269,9 +272,11 @@ a regression from `ec5683fc4`/`a06dba606`. Result-affecting items come first.
    landed 1.20x / indexed-delete 1.10x via the packed-vs-unpacked
    comparator, insert ~4.4x (the insert-probe descent landed 1.10x)
    (index maintenance; balanceIndexLeafSplit 70% of InsertCell), scan
-   lane fusion queued. Restart recipes in
+   lane fusion landed 1.85×. PAGER PAGE DIRECTORY LANDED 2026-11-30: map→slice
+   cache index, count-star 1.79B→4.3B rows/s (~2.4×, gap ~2.7× vs sqlite),
+   byte-identical A/B + full gate NEW=0 at 67.9%. Restart recipes in
    `portplan/PLAN_2026-11-29_INDEX_PERF.md`; handoff
-   `portplan/HANDOFF_2026-11-29_INDEX_PERF.md`.
+   `portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md`.
 1. **QUALITY — repo-wide gate debt**: `tools/quality_gate.sh` exits 1 with
    128 functions over gocognit 15, 85 over gocyclo 12, and 18 files over the
    1000-line hard limit (2026-11-29 truth; down from 221/204 + 10

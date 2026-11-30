@@ -47,13 +47,13 @@ func (p *Pager) SetPageSize(ps uint32) bool {
 		// only page so the next AllocatePage starts at page 2. Resetting to 0
 		// would make AllocatePage overwrite the schema page with a new table
 		// page.
-		if _, ok := p.pages[1]; ok {
+		if p.cachedPage(1) != nil {
 			p.numPages = 1
 		} else {
 			p.numPages = 0
 		}
 	}
-	if pg, ok := p.pages[1]; ok {
+	if pg := p.cachedPage(1); pg != nil {
 		newData := make([]byte, ps)
 		copy(newData, pg.Data)
 		pg.Data = newData
@@ -101,7 +101,7 @@ func (p *Pager) ResetToEmpty(pageSize uint32) {
 		pageSize = DefaultPageSize
 	}
 	p.pageSize = pageSize
-	p.pages = make(map[uint32]*Page)
+	p.pageDir = nil
 	p.dirty = make(map[uint32]bool)
 	hdr := storage.DefaultHeader(pageSize).Encode()
 	hdr[20] = byte(p.reserved)
@@ -117,7 +117,7 @@ func (p *Pager) ResetToEmpty(pageSize uint32) {
 	coff := HeaderSize
 	pg.Data[coff] = storage.PageTypeLeafTable
 	binary.BigEndian.PutUint16(pg.Data[coff+5:coff+7], uint16(pageSize-p.reserved))
-	p.pages[1] = pg
+	p.setCachedPage(1, pg)
 	p.markDirtyLocked(1)
 	if p.file != nil {
 		end := int64(pageSize)
@@ -185,14 +185,14 @@ func (p *Pager) SetAutoVacuum(on bool) {
 	if binary.BigEndian.Uint32(p.header[52:56]) == 0 {
 		binary.BigEndian.PutUint32(p.header[52:56], 1)
 		p.markDirtyLocked(1)
-		if pg, ok := p.pages[1]; ok && pg != nil && len(pg.Data) >= HeaderSize {
+		if pg := p.cachedPage(1); pg != nil && len(pg.Data) >= HeaderSize {
 			copy(pg.Data[:HeaderSize], p.header)
 		}
 	}
 	if binary.BigEndian.Uint32(p.header[64:68]) != 0 {
 		binary.BigEndian.PutUint32(p.header[64:68], 0)
 		p.markDirtyLocked(1)
-		if pg, ok := p.pages[1]; ok && pg != nil && len(pg.Data) >= HeaderSize {
+		if pg := p.cachedPage(1); pg != nil && len(pg.Data) >= HeaderSize {
 			copy(pg.Data[:HeaderSize], p.header)
 		}
 	}
@@ -368,7 +368,7 @@ func (p *Pager) ApplyReservedBytes(n uint32) {
 	if len(p.header) >= 21 {
 		p.header[20] = byte(n)
 		p.markDirtyLocked(1)
-		if pg, ok := p.pages[1]; ok && pg != nil && len(pg.Data) >= HeaderSize {
+		if pg := p.cachedPage(1); pg != nil && len(pg.Data) >= HeaderSize {
 			copy(pg.Data[:HeaderSize], p.header)
 			// zeroPage parity: an EMPTY page 1 schema leaf must anchor its
 			// cell-content pointer at the NEW usable end, or the first

@@ -607,7 +607,7 @@ func (w *walWriter) commit() (int, error) {
 	// Deterministic order: sort dirty page numbers ascending.
 	pages := make([]*Page, 0, len(p.dirty))
 	for n := range p.dirty {
-		if pg, ok := p.pages[n]; ok {
+		if pg := p.cachedPage(n); pg != nil {
 			pages = append(pages, pg)
 		}
 	}
@@ -1316,7 +1316,7 @@ func (p *Pager) backfillFrameRangeLocked(frames []WalFrame, nFrom, nTo, mxFrame,
 		}
 		fr := frames[byPage[pgno]]
 		pg := &Page{PageNum: pgno, Data: append([]byte(nil), fr.PageData...)}
-		p.pages[pgno] = pg
+		p.setCachedPage(pgno, pg)
 		if pgno > nPage {
 			// A frame beyond the recorded nPage: the commit record's size
 			// governs, but never write past the pages we have.
@@ -1358,7 +1358,7 @@ func (p *Pager) writeBackfillPageLocked(pg *Page) error {
 func (w *walWriter) finishBackfillLocked(nTo, mxFrame uint32) error {
 	p := w.p
 	// Recover the database header from page 1 if present.
-	if pg, ok := p.pages[1]; ok {
+	if pg := p.cachedPage(1); pg != nil {
 		if p.header == nil {
 			p.header = make([]byte, HeaderSize)
 		}
