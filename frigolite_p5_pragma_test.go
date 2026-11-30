@@ -3,6 +3,7 @@ package frigolite
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,50 @@ func TestNativePragmaIndexXInfoDeduplicatesWithoutRowidPrimaryKey(t *testing.T) 
 		if row[1] != wantKey {
 			t.Errorf("row %d key = %v, want %d", i, row[1], wantKey)
 		}
+	}
+}
+
+// TestNativePragmaIndexInfoWithoutRowidDifferentCollations verifies that a
+// WITHOUT ROWID primary key keeps repeated column terms with different
+// collations, matching sqlite3 3.54 index_info/index_xinfo output.
+func TestNativePragmaIndexInfoWithoutRowidDifferentCollations(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if result := db.Exec("CREATE TABLE t2(a, b, PRIMARY KEY(a COLLATE nocase, a)) WITHOUT ROWID"); result.Error != nil {
+		t.Fatal(result.Error)
+	}
+	wantInfo := [][]interface{}{
+		{int64(0), int64(0), "a"},
+		{int64(1), int64(0), "a"},
+	}
+	wantXInfo := [][]interface{}{
+		{int64(0), int64(0), "a", int64(0), "nocase", int64(1)},
+		{int64(1), int64(0), "a", int64(0), "BINARY", int64(1)},
+		{int64(2), int64(1), "b", int64(0), "BINARY", int64(0)},
+	}
+	cases := []struct {
+		name string
+		sql  string
+		want [][]interface{}
+	}{
+		{"index_info", "PRAGMA index_info(t2)", wantInfo},
+		{"index_xinfo", "PRAGMA index_xinfo(t2)", wantXInfo},
+		{"table_valued", "SELECT * FROM pragma_index_xinfo('t2')", wantXInfo},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := db.Query(tc.sql)
+			if result.Error != nil {
+				t.Fatal(result.Error)
+			}
+			if !reflect.DeepEqual(result.Rows, tc.want) {
+				t.Fatalf("rows = %#v, want %#v", result.Rows, tc.want)
+			}
+		})
 	}
 }
 

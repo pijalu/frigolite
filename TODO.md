@@ -1,14 +1,20 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: none — the index-leaf split-window buffer diet is COMPLETE.
-> **[portplan/PLAN_2026-11-30_INDEXED_INSERT.md](portplan/PLAN_2026-11-30_INDEXED_INSERT.md)**
-> (Lever B landed: insert 1.07× A/B, byte-identical, gate NEW=0; residual gap
-> ~3.8×; S66 density variance accepted);
+> Current mid-unit detail: none — status review + WITHOUT ROWID PK metadata fix COMPLETE.
+> Fresh status review: testgen 1033 pass / 40 fail / 290 skip, no flips;
+> JSON gate after fix `current=1011 baseline=1028 NEW=0 GONE=17`, coverage 67.9%.
+> **[portplan/PLAN_2026-11-30_WITHOUT_ROWID_PK_METADATA.md](portplan/PLAN_2026-11-30_WITHOUT_ROWID_PK_METADATA.md)**
+> (collation-aware PK-term dedupe; removes four `without_rowid7` leaves;
+> corrected stale dedupe lesson);
 > current handoff:
-> **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
-> (next: profile residual insert cost outside split-window buffers; Lever A
-> stays parked);
+> **[portplan/HANDOFF_2026-11-30_WITHOUT_ROWID_PK_METADATA.md](portplan/HANDOFF_2026-11-30_WITHOUT_ROWID_PK_METADATA.md)**
+> (next: triage remaining 40 testgen fail packages + 1011 JSON leaves);
 > previous handoff:
+> **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
+> (index-leaf split-window buffer diet: insert 1.07× A/B, byte-identical,
+> gate NEW=0; residual insert gap ~3.8×; Lever A stays parked);
+> then **[portplan/PLAN_2026-11-30_INDEXED_INSERT.md](portplan/PLAN_2026-11-30_INDEXED_INSERT.md)**;
+> previous handoff before that:
 > **[portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md](portplan/HANDOFF_2026-11-30_PAGE_DIRECTORY.md)**
 > (map→slice cache index: count-star 2.4× A/B, byte-identical, gate NEW=0);
 > then **[portplan/HANDOFF_2026-11-29_INDEX_PERF.md](portplan/HANDOFF_2026-11-29_INDEX_PERF.md)**

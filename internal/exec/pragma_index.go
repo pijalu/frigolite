@@ -331,9 +331,10 @@ func indexColumnFromItem(ic sql.IndexColumn, i int, colDefs []sql.ColumnDef, col
 func (e *Engine) withoutRowidPKColumns(tableName string, tableEntry *schema.Entry, colDefs []sql.ColumnDef, xinfo bool) []indexPragmaColumn {
 	colIndex := buildColumnIndex(colDefs)
 	inPK := make(map[int]bool)
-	out := pkColumnLevelColumns(colDefs, inPK)
+	seen := make(map[pkTermKey]bool)
+	out := pkColumnLevelColumns(colDefs, inPK, seen)
 	for _, tc := range e.tableConstraints(tableName, tableEntry.SQL) {
-		out = pkTableLevelColumns(out, tc, colDefs, colIndex, inPK)
+		out = pkTableLevelColumns(out, tc, colDefs, colIndex, inPK, seen)
 	}
 	if xinfo {
 		out = pkPayloadColumns(out, colDefs, inPK)
@@ -341,36 +342,57 @@ func (e *Engine) withoutRowidPKColumns(tableName string, tableEntry *schema.Entr
 	return out
 }
 
+// pkTermKey identifies a PRIMARY KEY term the way SQLite's isDupColumn does:
+// both the column ordinal and the collation must match before a repeated term
+// is redundant. An empty declared collation means BINARY.
+type pkTermKey struct {
+	col  int
+	coll string
+}
+
+func newPKTermKey(col int, coll string) pkTermKey {
+	if coll == "" {
+		coll = "BINARY"
+	}
+	return pkTermKey{col: col, coll: strings.ToLower(coll)}
+}
+
 // pkColumnLevelColumns collects column-level PRIMARY KEY constraints (e.g.
 // "b PRIMARY KEY") as single-column key entries, in column order.
-func pkColumnLevelColumns(colDefs []sql.ColumnDef, inPK map[int]bool) []indexPragmaColumn {
+func pkColumnLevelColumns(colDefs []sql.ColumnDef, inPK map[int]bool, seen map[pkTermKey]bool) []indexPragmaColumn {
 	var out []indexPragmaColumn
 	for i, cd := range colDefs {
-		if !cd.PrimaryKey || inPK[i] {
+		if !cd.PrimaryKey || seen[newPKTermKey(i, cd.Collate)] {
 			continue
 		}
 		inPK[i] = true
+		seen[newPKTermKey(i, cd.Collate)] = true
 		out = append(out, indexPragmaColumn{Name: cd.Name, Cid: int64(i), Coll: cd.Collate, Key: 1})
 	}
 	return out
 }
 
 // pkTableLevelColumns appends a table-level PRIMARY KEY constraint's columns
-// as key entries.
-func pkTableLevelColumns(out []indexPragmaColumn, tc sql.TableConstraint, colDefs []sql.ColumnDef, colIndex map[string]int, inPK map[int]bool) []indexPragmaColumn {
+// as key entries. Repeated ordinals stay when their collations differ.
+func pkTableLevelColumns(out []indexPragmaColumn, tc sql.TableConstraint, colDefs []sql.ColumnDef, colIndex map[string]int, inPK map[int]bool, seen map[pkTermKey]bool) []indexPragmaColumn {
 	if tc.Type != sql.ConstraintPrimaryKey {
 		return out
 	}
 	for _, ic := range tc.Columns {
 		idx := resolveColumnIndex(ic.Name, colDefs, colIndex)
-		if idx < 0 || inPK[idx] {
+		if idx < 0 {
 			continue
 		}
-		inPK[idx] = true
 		coll := ic.Collate
 		if coll == "" {
 			coll = colDefs[idx].Collate
 		}
+		term := newPKTermKey(idx, coll)
+		if seen[term] {
+			continue
+		}
+		inPK[idx] = true
+		seen[term] = true
 		out = append(out, indexPragmaColumn{Name: colDefs[idx].Name, Desc: ic.Desc, Coll: coll, Cid: int64(idx), Key: 1})
 	}
 	return out

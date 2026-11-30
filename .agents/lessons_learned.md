@@ -122,6 +122,11 @@ appending.
   failed gate. A stale direct-field grep is not enough — search `field:`
   struct literals too.
 
+- Large failure-family counts need triage before engine work: at the
+  2026-11-30 review, `normalize` (46 baseline leaves) was already implemented
+  in `internal/normalize`, and `json101-24.*` (24 leaves) encoded unresolved
+  Tcl octal escapes (`\173`, `\042`, `\133`, `\175`) as converter
+  artifacts. Fresh status + focused RED + oracle beat count-based ranking.
 - Pooled buffers that hold pointers must be cleared across the FULL backing
   capacity before `Put`, not just the live length. A zero-length slice still
   retains stale `*Cell`/`[]byte` slots in its backing array; the
@@ -355,9 +360,12 @@ appending.
   SeekIndexKey falls back to the O(n²) stored-order walk (46s → 95ms on
   50k rows). quick_check skips the per-row presence pass; the count rule is
   `leaf || !intKey` (= btree.CountEntries).
-- `PRAGMA index_xinfo` on a WITHOUT ROWID table reports each PK column
-  once in declared PK order even when table-level PRIMARY KEY syntax
-  repeats names (pragma.c:1387-1410 iterates Index.aiColumn).
+- `PRAGMA index_info/index_xinfo` on a WITHOUT ROWID table reports the
+  canonical PK index terms. SQLite drops a repeated term only when BOTH
+  column ordinal and collation match (`build.c:2273-2292` `isDupColumn`);
+  `PRIMARY KEY(a COLLATE nocase, a)` keeps two `a` key rows, the second
+  BINARY. Payload columns still dedupe by ordinal only (`hasColumn`).
+  Oracle 3.54 confirmed; prior "dedupe by ordinal always" note was wrong.
 - Interior index cells may be copied divider keys — verify representation
   before traversal/counting rules. Value equality and representation differ
   (INTEGER 1 vs REAL 1.0) — exact mutation lookups may need byte-level
