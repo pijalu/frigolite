@@ -3527,3 +3527,8 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   `sqlite3BackupRestart` at commit. Track a pager commit generation and compare
   it at each `Step`; reset the copied page count only for memory sources, since
   file sources patch already copied pages in place.
+- Empty-database `PRAGMA page_size` must not materialize page 1. Persisting the
+  header change marks the page dirty, the statement boundary writes a one-page
+  file, and the next resize is refused by the `fileSize > 0`
+  `BTS_PAGESIZE_FIXED` proxy. Mirror SQLite: update only the cached header/page
+  bytes and leave the file at zero bytes until the first schema write.

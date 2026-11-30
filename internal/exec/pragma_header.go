@@ -22,11 +22,48 @@ const sqliteVersionNumber uint32 = 3045000
 // of page 1). The in-memory pager header is kept in sync so later reads see
 // the new value.
 func (e *Engine) updateDBHeaderField(ctx *DatabaseContext, mutate func(*storage.DatabaseHeader)) error {
+	encoded, err := e.editedDBHeader(ctx, mutate)
+	if err != nil {
+		return err
+	}
+	ctx.Pager.SetHeader(encoded)
+	pg, err := ctx.Pager.ReadPage(1)
+	if err != nil {
+		// In-memory pagers and fresh databases always have page 1; a read
+		// failure means the database has no page 1 yet (unusual), so just
+		// keep the in-memory header.
+		return nil
+	}
+	copy(pg.Data[:storage.HeaderSize], encoded)
+	return ctx.Pager.WritePage(pg)
+}
+
+// updateDBHeaderFieldCached updates the header image and page 1's cached
+// bytes without marking the page dirty. PRAGMA page_size on an empty database
+// uses it: C leaves the file untouched until the first schema write
+// (btree.c:3533 fixes the page size only when newDatabase materialises page 1).
+func (e *Engine) updateDBHeaderFieldCached(ctx *DatabaseContext, mutate func(*storage.DatabaseHeader)) error {
+	encoded, err := e.editedDBHeader(ctx, mutate)
+	if err != nil {
+		return err
+	}
+	ctx.Pager.SetHeader(encoded)
+	pg, err := ctx.Pager.ReadPage(1)
+	if err != nil {
+		return nil
+	}
+	copy(pg.Data[:storage.HeaderSize], encoded)
+	return nil
+}
+
+// editedDBHeader parses the current header (or builds a default one for a
+// fresh database), applies mutate, and returns the encoded bytes.
+func (e *Engine) editedDBHeader(ctx *DatabaseContext, mutate func(*storage.DatabaseHeader)) ([]byte, error) {
 	if ctx == nil {
 		ctx = e.mainDB
 	}
 	if ctx.Pager == nil {
-		return nil
+		return nil, nil
 	}
 	hdr := ctx.Pager.Header()
 	var dh *storage.DatabaseHeader
@@ -36,23 +73,11 @@ func (e *Engine) updateDBHeaderField(ctx *DatabaseContext, mutate func(*storage.
 	} else {
 		dh, err = storage.ParseHeader(hdr)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	mutate(dh)
-	ctx.Pager.SetHeader(dh.Encode())
-	// Persist: page 1's Data must carry the header bytes and be marked dirty
-	// so the next Flush writes it. If the pager already holds page 1, update
-	// its Data; otherwise read it (creating a page-1 entry) then write.
-	pg, err := ctx.Pager.ReadPage(1)
-	if err != nil {
-		// In-memory pagers and fresh databases always have page 1; a read
-		// failure means the database has no page 1 yet (unusual), so just
-		// keep the in-memory header.
-		return nil
-	}
-	copy(pg.Data[:storage.HeaderSize], dh.Encode())
-	return ctx.Pager.WritePage(pg)
+	return dh.Encode(), nil
 }
 
 // headerFor returns the parsed database header for ctx, or nil when the
@@ -417,7 +442,7 @@ func (e *Engine) execPragmaPageSize(ctx *DatabaseContext, value string) *Result 
 			// change would still mark page 1 dirty and emit a spurious WAL
 			// frame (wal-12.1's re-issued PRAGMA page_size=1024).
 			if ctx.Pager.SetPageSize(uint32(n)) {
-				if err := e.updateDBHeaderField(ctx, func(h *storage.DatabaseHeader) {
+				if err := e.updateDBHeaderFieldCached(ctx, func(h *storage.DatabaseHeader) {
 					h.PageSize = uint32(n)
 				}); err != nil {
 					return &Result{Error: err}

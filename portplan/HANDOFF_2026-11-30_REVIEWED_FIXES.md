@@ -89,11 +89,29 @@
   `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; run dir
   `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-shards.XYZXxX`.
 
+## WP3 state (2026-11-30, implemented)
+
+- `execPragmaPageSize` now updates the header and page 1's cached bytes without
+  marking page 1 dirty when the schema is empty. `Pager.SetPageSize` also no
+  longer marks page 1 dirty, so an empty database stays a zero-byte file until
+  its first schema write (verified against sqlite3 3.54).
+- Native pin: `frigolite_pagesize_resize_test.go` fails before the fix at
+  `8192`; it also asserts the file remains zero bytes.
+- Targeted generated `pagesize` package is green. The pre-existing `pragma`
+  integrity/temp_store_directory failures remain in the later planner/state
+  unit.
+- Full split gate green: `FRIGOLITE_TEST=__none__ go test ./... -count=1`,
+  `go test -run TestSOLID_ ./... -count=1`.
+- Quality gate: staticcheck/gocyclo green; `execPragmaPageSize`'s gocognit 19
+  is unchanged from HEAD. Sharded full harness:
+  `current=1008 baseline=1028 NEW=0 STOCHASTIC=0 GONE=20`; run dir
+  `/var/folders/gw/p4cdspjx49x5113yh4hy322m0000gn/T//frigolite-shards.Z5hNPo`.
+
 ## Restart point
 
-1. Commit WP2/WP2b as one backup/integrity unit.
-2. Start `t5`: page size repeated empty-DB resize; then `t6` FTS3, `t7`
-   shadow guard, and remaining converter/DDL/planner packages in plan order.
+1. Commit WP3 as its own pragma/pager unit.
+2. Start `t6`: FTS3 ordering/matchinfo; then `t7` shadow guard and remaining
+   converter/DDL/planner packages in plan order.
 
 ## Decisions
 

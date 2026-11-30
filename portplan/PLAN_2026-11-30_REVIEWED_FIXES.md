@@ -223,17 +223,24 @@ Plan:
 
 Evidence:
 
-- Native probe: `page_size=512` then `8192` stays `512`.
-- sqlite3 3.54 reports `8192`.
-- `internal/exec/pragma_header.go:390-433`;
-  `internal/pager/pagerconfig.go:27-36` refuses repeated resize.
+- Native/generated probe: `page_size=512` then `8192` reports `512`.
+- sqlite3 3.54 reports `8192`; pagesize-1.6..1.8 all expect the last valid
+  power-of-two value to remain effective.
+- `execPragmaPageSize` persists an empty-DB page-size change through
+  `updateDBHeaderField`, which marks page 1 dirty; the next statement boundary
+  writes a one-page file. `Pager.SetPageSize` then treats `fileSize > 0` as
+  `BTS_PAGESIZE_FIXED` and refuses the next valid resize. C does not fix the
+  page size until a real schema b-tree is created (`btree.c:3533`).
 
 Plan:
 
-1. Native RED pin with header/page-count assertions.
-2. Match C `pragma.c` / `pager.c`: empty DB resize allowed while no pages
-   besides page 1 exist; later resize updates header and cached page size.
-3. Verify `pagesize` plus `pragma` targeted leaves.
+1. Native RED pin for the exact 511/512/8192/65537/1234 sequence.
+2. Add an in-memory-only header field update for the empty-DB page-size arm;
+   keep page 1's cached bytes in sync without marking it dirty.
+3. Remove the dirty-mark from `Pager.SetPageSize`; the existing schema-empty
+   gate and `fileSize > 0` refusal then match SQLite: repeated valid sizes are
+   allowed until real pages exist.
+4. Verify native pin, generated `pagesize`, full gate, harness leaf diff.
 
 ### WP4 — FTS3 MATCH ordering and matchinfo (P1)
 

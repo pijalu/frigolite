@@ -19,10 +19,12 @@ import (
 // applied. It is only valid before any user data pages exist (PRAGMA
 // page_size on an empty database); the caller is responsible for enforcing
 // that. Page 1's Data buffer is resized so the header/payload layout stays
-// consistent. For a file-backed database the file is truncated to zero so
-// the next flush writes page 1 at the new size (a previously-written page 1
-// at the old size would otherwise leave a stale larger file, since
-// flushPage only ever grows the file).
+// consistent. The resized page is not marked dirty: SQLite leaves an
+// empty database's file untouched until the first schema write. For a
+// file-backed database the file is truncated to zero so the next real
+// flush writes page 1 at the new size (a previously-written page 1 at the
+// old size would otherwise leave a stale larger file, since flushPage only
+// ever grows the file).
 //
 // Two C refusal rules precede the resize (btree.c sqlite3BtreeSetPageSize),
 // and the caller must skip its header-field write when the change is
@@ -70,7 +72,8 @@ func (p *Pager) SetPageSize(ps uint32) bool {
 			binary.BigEndian.PutUint16(newData[coff+5:coff+7], uint16(ps))
 			newData[coff+7] = 0
 		}
-		p.markDirtyLocked(1)
+		// The caller mirrors the page-size bytes into page 1's header; do not
+		// mark the page dirty here (see function doc).
 	}
 	p.mu.Unlock()
 	p.notifyLayoutChanged()

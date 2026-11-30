@@ -1,14 +1,14 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: reviewed-fix backlog active — WP1–WP1f and WP2/WP2b
-> complete; next: `pagesize` repeated empty-DB resize.
+> Current mid-unit detail: reviewed-fix backlog active — WP1–WP3 complete;
+> next: FTS3 MATCH `ORDER BY rowid` / `matchinfo` counters.
 > Fresh status review: testgen 1033 pass / 40 fail / 290 skip, no flips.
-> Sharded JSON gate after WP2b `current=1008 baseline=1028 NEW=0 GONE=20`.
+> Sharded JSON gate after WP3 `current=1008 baseline=1028 NEW=0 GONE=20`.
 > **[portplan/PLAN_2026-11-30_REVIEWED_FIXES.md](portplan/PLAN_2026-11-30_REVIEWED_FIXES.md)**
 > (reviewed P0/P1/P2 fix order, per-unit plans and verification);
 > current handoff:
 > **[portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md](portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md)**
-> (next: page size, then FTS3 / shadow guard / converter and planner residue);
+> (next: FTS3 / shadow guard / converter and planner residue);
 > previous handoff:
 > **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
 > (index-leaf split-window buffer diet: insert 1.07× A/B, byte-identical,
