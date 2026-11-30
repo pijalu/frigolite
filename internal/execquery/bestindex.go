@@ -12,21 +12,23 @@ import (
 	"github.com/pijalu/frigolite/internal/sql"
 )
 
-// bestIndexForQuery examines the WHERE clause and returns the best index name,
-// estimated row count, and formatted column conditions for the plan output.
-// It always renders the conditions: the caller is EXPLAIN QUERY PLAN.
-func (e *SelectEngine) bestIndexForQuery(tableName string, where sql.Expr, estimate *float64) (string, string) {
-	return e.bestIndexForQuerySatisfied(tableName, where, estimate, nil, nil)
-}
-
-// bestIndexForQuerySatisfied is bestIndexForQuery restricted to the
-// constraints whose prerequisites are satisfied: a ref bound to a column of an
-// unplanned FROM table cannot drive this loop (see joinSatisfiedRefFilter).
-// planned=nil keeps every ref (no join context).
+// bestIndexForQuerySatisfied examines the constraint set available to one loop
+// and returns the best index name with its rendered conditions. Constraints
+// whose bound depends on a not-yet-planned join table cannot drive the loop
+// (see joinSatisfiedRefFilter), while constraints derived transitively through
+// a join equality are added (transitiveConstantRefs). The conditions are
+// always rendered: the caller is EXPLAIN QUERY PLAN.
 func (e *SelectEngine) bestIndexForQuerySatisfied(tableName string, where sql.Expr, estimate *float64, planned []string, from []queryTable) (string, string) {
 	var filter func([]indexedRef) []indexedRef
 	if len(from) > 0 {
-		filter = e.joinSatisfiedRefFilter(planned, from)
+		dropUnplanned := e.joinSatisfiedRefFilter(planned, from)
+		// A loop may also use a transitive constraint derived through an
+		// equality to a table whose own column is compared with a constant
+		// (rowvalue 34.5: t2.id>999 reaches t1.id through USING(id)).
+		filter = func(refs []indexedRef) []indexedRef {
+			kept := dropUnplanned(refs)
+			return append(kept, e.transitiveConstantRefs(tableName, where, from)...)
+		}
 	}
 	name, conditions, _ := e.bestIndexForRowCountFiltered(tableName, where, estimate, e.tableRowCount(tableName), true, filter)
 	return name, conditions

@@ -792,7 +792,7 @@ func (e *SelectEngine) coroutineNode(t queryTable) []planNode {
 func (e *SelectEngine) joinScanNode(t queryTable, s *sql.SelectStmt, planned []string, from []queryTable) []planNode {
 	nRow := e.estimatedRowCount(t.real)
 	est := float64(nRow)
-	idx, conds := e.bestIndexForQuerySatisfied(t.real, s.Where, &est, planned, from)
+	idx, conds := e.bestIndexForQuerySatisfied(t.real, e.joinWhereClause(s, from), &est, planned, from)
 	// Skip-scan: when an index's leading cols are unconstrained but a later
 	// col is constrained (e.g. WHERE c=y in a join), the planner iterates
 	// each distinct leading prefix. For joins we still consider skip-scan

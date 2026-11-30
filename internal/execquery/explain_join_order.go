@@ -18,7 +18,7 @@ import (
 // tables are placed in dependency order, using an index SEARCH when a join
 // column is indexed.
 func (e *SelectEngine) planJoin(tables []queryTable, s *sql.SelectStmt) []planNode {
-	preds := joinPredicates(s)
+	preds := e.joinPredicates(s, tables)
 
 	// constPreds counts constant predicates (col = literal) per table; these
 	// drive the join order even when the column is not indexed.
@@ -103,18 +103,66 @@ func joinPrereqs(s *sql.SelectStmt, n int) []uint64 {
 }
 
 // joinPredicates returns the flattened conjuncts of a SELECT's WHERE clause
-// and every JOIN's ON clause.
-func joinPredicates(s *sql.SelectStmt) []sql.Expr {
+// and every JOIN's ON clause, with USING/NATURAL columns expanded into the
+// equality predicates they stand for (resolve.c sqlite3ProcessJoin turns
+// `USING(id)` into `left.id = right.id` before planning, which is how a
+// range on the right table's column reaches the left table's index:
+// rowvalue 34.5's `t1 JOIN t2 USING(id) ... t2.id>999` becomes
+// `SEARCH t1 USING COVERING INDEX t1a (a=? AND id>?)`).
+func (e *SelectEngine) joinPredicates(s *sql.SelectStmt, tables []queryTable) []sql.Expr {
 	var preds []sql.Expr
 	if s.Where != nil {
 		preds = append(preds, splitAnd(s.Where)...)
 	}
-	for _, j := range s.Joins {
+	leftName := explainTableRefDisplay(s.From)
+	for i, j := range s.Joins {
+		if len(j.Using) > 0 && i+1 < len(tables) {
+			if on := usingJoinEquality(j.Using, leftName, tables[i+1].display); on != nil {
+				preds = append(preds, splitAnd(on)...)
+			}
+		}
 		if j.On != nil {
 			preds = append(preds, splitAnd(j.On)...)
 		}
+		leftName = tables[min(i+1, len(tables)-1)].display
 	}
 	return preds
+}
+
+// joinWhereClause returns the statement's WHERE clause and join predicates
+// (USING/NATURAL expanded) as a single conjunction: the planner collects a
+// loop's constraints from that combined set, not from the WHERE alone.
+func (e *SelectEngine) joinWhereClause(s *sql.SelectStmt, tables []queryTable) sql.Expr {
+	preds := e.joinPredicates(s, tables)
+	if len(preds) == 0 {
+		return nil
+	}
+	out := preds[0]
+	for _, p := range preds[1:] {
+		out = &sql.BinaryOp{Operator: "AND", Left: out, Right: p}
+	}
+	return out
+}
+
+// usingJoinEquality builds the `left.col = right.col` conjuncts a USING column
+// list stands for. Both sides are qualified: an unqualified name that both
+// joined tables declare resolves ambiguously and the planner could not
+// attribute it to the left FROM term.
+func usingJoinEquality(cols []string, leftName, rightName string) sql.Expr {
+	var on sql.Expr
+	for _, col := range cols {
+		eq := &sql.BinaryOp{
+			Left:     &sql.ColumnRef{Table: leftName, Name: col},
+			Right:    &sql.ColumnRef{Table: rightName, Name: col},
+			Operator: "=",
+		}
+		if on == nil {
+			on = eq
+			continue
+		}
+		on = &sql.BinaryOp{Left: on, Right: eq, Operator: "AND"}
+	}
+	return on
 }
 
 // collectJoinPredicate classifies one equality predicate: a constant
