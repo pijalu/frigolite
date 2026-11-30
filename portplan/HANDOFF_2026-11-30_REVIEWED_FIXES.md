@@ -201,7 +201,7 @@
 - Still failing: `altercol` 23.13 (failed `ALTER ... RENAME COLUMN` leaves a
   partial trigger rewrite; ALTER must be atomic).
 
-## Restart point
+## Restart point (superseded — see "Final state" below)
 
 1. WP8 is in progress; resume with `altercol` atomicity (23.10–23.13 sequence,
    native pin vs oracle).
@@ -231,3 +231,82 @@
 - Family-level FAIL lines hide leaf failures.
 - Generated failure may be engine or converter; native proof first.
 - Never weaken tests or baseline to get green.
+
+## Final state (backlog complete)
+
+All work packages of `PLAN_2026-11-30_REVIEWED_FIXES.md` are done and
+committed. Todo `t10` closed; `t11` (verification + docs) closed by this
+section.
+
+### Verification evidence (HEAD `5bb401655`)
+
+- `FRIGOLITE_TEST=__none__ go test ./... -count=1` — green (154 s).
+- `go test -run TestSOLID_ ./... -count=1` — green.
+- Full testgen sweep (`go test -tags testgen ./testgen/...`, 1362 packages,
+  `fts3b` excluded as the known pre-existing slow package): the only FAIL
+  packages are `affinity2` (affinity2-600), `dbpage` and `rtree1`
+  (rtree1-1100), each reproduced at the session's base commit `260463990`
+  in a scratch worktree, i.e. pre-existing and unrelated.
+- Root JSON harness, 24 shards:
+  `harness leaves: current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26`.
+  The 26 GONE leaves are the fixed ones, including `pragma-3.20/3.21/3.22`,
+  `rowvalue-34.5`, `conflict2-9.24/9.25`, `e_select-1.7.4b.*`,
+  `insert-5.3/17.15`, `index6-7.4`, `resetdb-100/300`, `stat-0.0/0.1b`,
+  `temptable2-4.1.4/5.1.2`.
+- `tools/quality_gate.sh` on every touched file: no new findings. The only
+  remaining gate messages are pre-existing and reproduced against
+  `git show HEAD:<file>` copies (cognitive-complexity notes and the
+  >1000-line files `alter_rename.go`, `update_split.go`,
+  `explain_index.go`, all over the cap before this session).
+
+### Units committed in this context
+
+- `efbb7b327` fix(pragma,alter): read stored schema-row text when rewriting
+  definitions — `schema.Manager.StoredSQL` + `execddl.currentEntrySQL`;
+  `PRAGMA temp_store_directory` discards the temp schema caches
+  (pragma-3.20..3.23, pragma-9.10, altercol-13.1.5).
+- `d2fd60c0b` fix(planner,explain): stat1-aware equality default and inline
+  likely() family — `where_selectivity_defaults.go`
+  (`defaultEqualitySelectivity` mirrors build.c's 1000-row floor / 10-rows
+  ladder) and `explainCodedArgs`/`explainOpcodeFunctionName` drop the
+  likely/unlikely/likelihood opcode (analyze7, func3).
+- `df15a3476` fix(qpn): only satisfied constraints may pick a loop's index —
+  `bestIndexForRowCountFiltered` + `joinSatisfiedRefFilter` /
+  `refBoundNeedsUnplanned` (tpch01).
+- `5bb401655` fix(qpn): transitive constraints and USING equality expansion —
+  `usingJoinEquality`, `joinWhereClause`, `transitiveConstantRefs`,
+  `indexTokensForColumn` (rowvalue-34.5).
+- Native pins added: `frigolite_pragma_writable_schema_integrity_test.go`,
+  `frigolite_analyze_stat1_index_choice_test.go`,
+  `frigolite_explain_driving_loop_join_refs_test.go`,
+  `frigolite_explain_transitive_join_test.go` — each expectation checked
+  against `sqlite3` 3.54 first.
+
+### Semantics established (carry forward)
+
+- A raw `sqlite_master` write (`PRAGMA writable_schema`) refreshes the cached
+  ENTRY text (so rootpage/SQL surgery and the imposter emulation are visible)
+  but leaves the parsed column/constraint caches alone, which is what SQLite's
+  in-memory `Table` does until the schema cookie moves. Statements that
+  REWRITE definitions must therefore read each row's `sql` column directly
+  (alter.c hands the row text to `sqlite_rename_table`/`sqlite_rename_column`).
+- An index with no `sqlite_stat1` row is priced as build.c's default ladder
+  (10 rows per key value over a table floored at 1000 rows); without the floor
+  the default looked ~2.4× more selective than ANALYZEd indexes and won.
+- A loop may only use constraints whose bound is available when it starts
+  (`joinSatisfiedRefFilter`), plus constraints derived transitively through a
+  join equality (`transitiveConstantRefs`); `USING`/`NATURAL` columns must be
+  expanded into qualified equalities before either rule can see them.
+- `likely()`/`unlikely()`/`likelihood()` are inline no-ops: only the first
+  argument is coded, and no `Function` opcode is emitted.
+
+### Known residue (not touched, documented)
+
+- `fts3b` exceeds a single tool-timeout window (O(n²) content rebuild on
+  shadow writes: `rebuildFTSFromContentMode` → `RestoreDocRow` →
+  `SimpleTokenizer.Tokenize`); pre-existing, stays stale-green.
+- Pre-existing failures outside this backlog: `affinity2-600`, `dbpage`,
+  `rtree1-1100`.
+- QPN text prints the WHERE clause's column spelling, while SQLite prints the
+  index's declared column name; they differ only when the schema declares a
+  different case than the query (tpch01's uppercase DDL vs lowercase query).

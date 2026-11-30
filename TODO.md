@@ -1,15 +1,22 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: reviewed-fix backlog active — WP1–WP5, WP7, and
-> WP8 (schema/schema2, altertab3, altercorrupt, journal2, jrnlmode) complete;
-> next: WP8 `altercol` atomicity, then WP9 planner/QPN residue.
-> Fresh status review: testgen 1033 pass / 40 fail / 290 skip, no flips.
-> Sharded JSON gate after WP5 `current=1008 baseline=1028 NEW=0 GONE=20`.
+> Current mid-unit detail: **reviewed-fix backlog COMPLETE** — WP1–WP9 all
+> closed (UPSERT/WR identity, backup arm, page-size resize, FTS3 ORDER
+> BY/matchinfo, defensive shadow guard, corrupt-image detection, converter
+> artifacts, DDL/state, planner/QPN).
+> Final verification (HEAD `5bb401655`): `FRIGOLITE_TEST=__none__ go test ./...`
+> green; `TestSOLID_` green; full testgen sweep green except the pre-existing
+> `affinity2`/`dbpage`/`rtree1` failures (reproduced at base `260463990`);
+> 24-shard JSON gate `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26`.
+> Remaining known residue: `fts3b` (single-window timeout, pre-existing O(n²)
+> content rebuild). Next session: pick a fresh slice from the residue census.
 > **[portplan/PLAN_2026-11-30_REVIEWED_FIXES.md](portplan/PLAN_2026-11-30_REVIEWED_FIXES.md)**
 > (reviewed P0/P1/P2 fix order, per-unit plans and verification);
 > current handoff:
 > **[portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md](portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md)**
-> (WP7 converter artifacts fixed; next: DDL/state and planner residue);
+> (§Final state: per-unit commits, gate numbers, the four semantic rules
+> established for writable_schema text, stat1 defaults, constraint
+> prerequisites/transitivity, and inline likely() family);
 > previous handoff:
 > **[portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md](portplan/HANDOFF_2026-11-30_INDEX_LEAF_WINDOW.md)**
 > (index-leaf split-window buffer diet: insert 1.07× A/B, byte-identical,

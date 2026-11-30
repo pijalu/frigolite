@@ -3589,3 +3589,38 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   report the same token, which otherwise renames it twice.
 - An expression index's key expressions live in `Terms`, not `Where`; a
   rename walker that only visits `Where` misses `LIKELIHOOD(c0,1.0) IN ()`.
+- **A raw `sqlite_master` write does not re-parse the schema, but it DOES
+  change the row text.** `PRAGMA writable_schema` + `UPDATE sqlite_master`
+  must keep the parsed column/constraint caches (SQLite's in-memory `Table`
+  survives until the schema cookie moves — `PRAGMA table_info` still reports
+  the pre-edit NOT NULL), while cached ENTRY text (SQL, rootpage) has to be
+  refreshed or the imposter/rootpage emulation stops working. Statements that
+  REWRITE definitions read each row's `sql` column directly
+  (`schema.Manager.StoredSQL` → `execddl.currentEntrySQL`), because alter.c
+  hands the row text to `sqlite_rename_table`/`sqlite_rename_column`:
+  pragma-3.20 (edited `a NOT NULL` survives RENAME) and altercol-13.1.5
+  (`error in index x1i: no such column: j`) both hinge on it.
+- **Cost defaults must be on the same scale as ANALYZE output.** A fixed
+  equality selectivity of 1e-5 is "10 rows out of SQLite's 2^20-row default
+  table"; multiplying it by the real row count made every unanalyzed index
+  look ~2.4x MORE selective than an ANALYZEd one (analyze7 picked t1b over
+  t1a). build.c `sqlite3DefaultRowEst` floors the assumed table at 1000 rows
+  and prices a key value at 10 rows — implement the floor, not the 1e-5.
+- **A loop may only use constraints whose bound exists when it starts.** The
+  driving table of tpch01's join picked `ppki (p_partkey=?)` from
+  `p_partkey = l_partkey`, i.e. a bound produced by a table planned LATER.
+  Filter refs whose bound reads an unplanned FROM table
+  (`joinSatisfiedRefFilter`), then add the constraints that DO become
+  available: SQLite's transitive rule substitutes a join equality into the
+  partner's constant/range term (`t2.id>999` + `t1.id=t2.id` → `t1.id>999`,
+  rowvalue-34.5), and the derived ref must be offered to EVERY index holding
+  that column — `t1.id`'s first match is the INTEGER PRIMARY KEY while the
+  loop actually uses the covering `t1a(a,id)`.
+- **`USING`/`NATURAL` joins must be expanded into qualified equalities before
+  any of this works** (resolve.c `sqlite3ProcessJoin`): both sides qualified,
+  because an unqualified duplicated column (`id` in both tables) resolves as
+  ambiguous and the term is silently dropped.
+- **`likely()`/`unlikely()`/`likelihood()` are inline no-ops**: func.c
+  registers them with `INLINE_FUNC`/`INLINEFUNC_unlikely` and expr.c's
+  `exprCodeInlineFunction` default branch codes ONLY the first argument, so
+  EXPLAIN of `SELECT unlikely(X)` equals EXPLAIN of `SELECT X` (func3-5.39).
