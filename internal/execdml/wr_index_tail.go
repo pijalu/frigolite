@@ -28,13 +28,20 @@ import (
 // definition's collations and sort directions — oracle wr5.db: a
 // PRIMARY KEY(b DESC) tail sorts 'z' before 'x').
 type wrTailPlan struct {
-	cols  []int    // declared column index of each tail column (PK key order, elided)
-	colls []string // per tail column: the column's collation ("" = BINARY)
-	flags []byte   // per tail column: KeyInfoOrderDesc when the PK column is DESC
+	resolved bool     // WR PK layout resolved; tail may legitimately be empty
+	cols     []int    // declared column index of each tail column (PK key order, elided)
+	colls    []string // per tail column: the column's collation ("" = BINARY)
+	flags    []byte   // per tail column: KeyInfoOrderDesc when the PK column is DESC
 }
 
-// valid reports whether the tail layout could be resolved. An invalid plan
-// (no PK, unresolvable storage order) keeps the caller's legacy behavior.
+// isResolved reports whether a WITHOUT ROWID PRIMARY KEY layout was found.
+// A resolved plan can still have zero tail columns when the index key already
+// contains every PK column; SQLite then writes no locator at all.
+func (p wrTailPlan) isResolved() bool { return p.resolved }
+
+// valid reports whether the resolved plan carries PK tail columns. An empty
+// but resolved plan is valid for payload construction, but adds no KeyInfo
+// fields and no PK tail.
 func (p wrTailPlan) valid() bool { return len(p.cols) > 0 }
 
 // wrIndexTailPlan resolves one index's WR tail layout. indexCols are the
@@ -55,7 +62,7 @@ func wrIndexTailPlan(createSQL string, colDefs []sql.ColumnDef, indexCols []stri
 		}
 	}
 	desc := wrPKDescFlags(createSQL, colDefs, pkIdx)
-	plan := wrTailPlan{}
+	plan := wrTailPlan{resolved: true}
 	for k, ci := range pkIdx {
 		if present[ci] {
 			continue // C isDupColumn: the key already carries this PK column
@@ -182,7 +189,7 @@ func wrTailPlanForIndexSQL(createSQL, indexSQL string, colDefs []sql.ColumnDef) 
 		return wrTailPlan{}, false
 	}
 	plan := wrIndexTailPlan(createSQL, colDefs, cols, buildColumnIndex(colDefs))
-	if !plan.valid() {
+	if !plan.isResolved() {
 		return wrTailPlan{}, false
 	}
 	return plan, true
@@ -225,7 +232,7 @@ func WRIndexTailValuesForKeys(createSQL string, colDefs []sql.ColumnDef, keyCols
 		return nil, false
 	}
 	plan := wrIndexTailPlan(createSQL, colDefs, keyCols, buildColumnIndex(colDefs))
-	if !plan.valid() {
+	if !plan.isResolved() {
 		return nil, false
 	}
 	out := make([]interface{}, len(plan.cols))
@@ -235,6 +242,21 @@ func WRIndexTailValuesForKeys(createSQL string, colDefs []sql.ColumnDef, keyCols
 		}
 	}
 	return out, true
+}
+
+// wrIndexTargetKey renders one row's index entry as the update-side delete
+// map's per-row target key. A PK tail is unique per row; when the index key
+// already covers the whole PK, the full key values are the unique identity.
+func wrIndexTargetKey(plan wrTailPlan, rowValues, indexValues []interface{}) string {
+	if len(plan.cols) > 0 {
+		return wrTailTargetKey(plan, rowValues)
+	}
+	var b strings.Builder
+	for _, v := range indexValues {
+		b.WriteString(util.SQLiteValueString(util.UnwrapColumnValue(v)))
+		b.WriteByte(0)
+	}
+	return b.String()
 }
 
 // wrTailTargetKey renders one row's PK tail as the update-side delete map's

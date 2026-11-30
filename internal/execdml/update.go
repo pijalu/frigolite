@@ -421,9 +421,9 @@ func (e *DMLExecutor) collectUpdateIndexDeleteTarget(tableEntry *schema.Entry, c
 		// which collided every change into one target (only the last
 		// change's delete payload survived per index).
 		if tableIsWithoutRowid(tableEntry.SQL) {
-			if plan := wrIndexTailPlan(tableEntry.SQL, colDefs, def.Cols, colIndex); plan.valid() {
+			if plan := wrIndexTailPlan(tableEntry.SQL, colDefs, def.Cols, colIndex); plan.isResolved() {
 				indexValues = append(indexValues, wrIndexTailValues(plan, c.oldValues)...)
-				targets[wrTailTargetKey(plan, c.oldValues)] = indexValues
+				targets[wrIndexTargetKey(plan, c.oldValues, indexValues)] = indexValues
 				continue
 			}
 		}
@@ -467,7 +467,7 @@ func (e *DMLExecutor) writeUpdateIndexEntriesFor(tableEntry *schema.Entry, colDe
 		// declared values — the same slot the table record stores), [key...,
 		// rowid] otherwise.
 		plan := e.wrTailPlanMemo(tableEntry, colDefs, colIndex, def)
-		if plan.valid() {
+		if plan.isResolved() {
 			indexValues = append(indexValues, wrIndexTailValues(plan, newValues)...)
 		} else {
 			indexValues = append(indexValues, writeRowID)

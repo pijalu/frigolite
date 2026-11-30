@@ -122,6 +122,17 @@ appending.
   failed gate. A stale direct-field grep is not enough — search `field:`
   struct literals too.
 
+- UPSERT `DO UPDATE` is a real row update, not an in-place cell rewrite:
+  changing an INTEGER PRIMARY KEY moves the rowid, and every touched index
+  entry must be deleted and reinserted through the UPDATE helpers.
+- WITHOUT ROWID index tails need TWO states: unresolved layout versus
+  resolved-but-empty tail. When the index key already covers the whole PK,
+  SQLite writes no rowid/PK locator; INSERT, UPDATE, DELETE, REPLACE,
+  REINDEX and CREATE INDEX backfill must all agree on that payload shape.
+  Collapsing empty into unresolved made REPLACE leave stale index entries.
+- Full harness leaf diff is mandatory after payload-format changes: focused
+  upsert/delete packages stayed green while `conflict2-14.2` exposed a
+  CREATE INDEX backfill mismatch only visible in the full gate.
 - Large failure-family counts need triage before engine work: at the
   2026-11-30 review, `normalize` (46 baseline leaves) was already implemented
   in `internal/normalize`, and `json101-24.*` (24 leaves) encoded unresolved

@@ -22,6 +22,26 @@
 - Review logs: `/tmp/frigo-fail-review/*.log`, `/tmp/frigo-fail-review/pkgs.txt`,
   `/tmp/frigo-fail-review/harness.log`.
 
+## WP1 state (2026-11-30, complete)
+
+- `internal/execdml/insert.go`: UPSERT DO UPDATE now uses UPDATE-equivalent
+  row identity: IPK alias moves the rowid, index entries are deleted/written
+  through the UPDATE helpers, triggers see the new rowid.
+- `internal/execdml/wr_index_tail.go` + insert/update/delete/reindex callers:
+  `wrTailPlan` distinguishes resolved-but-empty WR PK tails from unresolved
+  layouts. When the index key duplicates the whole PK, index records carry no
+  synthetic rowid/PK tail; CREATE INDEX backfill, INSERT, UPDATE, DELETE,
+  REPLACE and REINDEX now agree.
+- Native pins: `frigolite_upsert_row_identity_test.go`,
+  `frigolite_wr_index_delete_test.go`.
+- Targeted testgen: upsert1..5 green; conflict2/indexexpr1 retain the separate
+  WR UPDATE REPLACE self-exclusion bug (next todo).
+- First full harness after initial WP1: `NEW=1 conflict2-14.2` caused by CREATE
+  INDEX backfill still emitting a rowid tail; fixed via
+  `WRIndexTailValuesForKeys`'s resolved-plan check. Final full gate:
+  `current=1011 baseline=1028 NEW=0 STOCHASTIC=0 GONE=17`.
+- `FRIGOLITE_TEST=__none__ go test ./...` and SOLID gate green.
+
 ## Restart point
 
 1. Finish `t1`: commit plan/handoff only if desired; otherwise keep as

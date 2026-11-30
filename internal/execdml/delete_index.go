@@ -75,7 +75,7 @@ func (e *DMLExecutor) deleteRowFromIndexes(defs []indexDef, colDefs []sql.Column
 			return kerr
 		}
 		if withoutRowid {
-			if plan := wrIndexTailPlan(tableSQL, colDefs, def.Cols, colIndex); plan.valid() {
+			if plan := wrIndexTailPlan(tableSQL, colDefs, def.Cols, colIndex); plan.isResolved() {
 				indexValues = append(indexValues, wrIndexTailValues(plan, values)...)
 				if err := e.deleteIndexCell(def, colDefs, tableSQL, plan, indexValues); err != nil {
 					return err

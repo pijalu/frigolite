@@ -212,7 +212,7 @@ func (e *DMLExecutor) RebuildIndex(ctx *DatabaseContext, tableEntry *schema.Entr
 		// remaps WR records to declared order, so rec.Values supply the
 		// tail directly.
 		plan := e.wrTailPlanMemo(tableEntry, colDefs, colIndex, *def)
-		if plan.valid() {
+		if plan.isResolved() {
 			indexValues = append(indexValues, wrIndexTailValues(plan, values)...)
 		} else {
 			indexValues = append(indexValues, rowID)

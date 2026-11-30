@@ -442,6 +442,16 @@ func upsertWhereRowMap(dmlName string, noAlias bool, tableName string, colDefs [
 func (e *DMLExecutor) writeUpdatedRow(tableEntry *schema.Entry, colDefs []sql.ColumnDef, updated []interface{}, existingRowID int64, existingValues []interface{}) *Result {
 	withoutRowid := tableEntry != nil && tableIsWithoutRowid(tableEntry.SQL)
 	dmlPg := e.dmlPager(tableEntry.Name)
+	oldValues := paddedUpsertBase(existingValues, colDefs)
+	writeRowID := existingRowID
+	var newRowID *int64
+	if !withoutRowid {
+		writeRowID, newRowID = e.upsertWriteRowID(colDefs, updated, existingRowID)
+	}
+	change := updateChange{rowID: existingRowID, newRowID: newRowID, oldValues: oldValues, values: updated}
+	if err := e.deleteUpdateIndexEntries(tableEntry, colDefs, change, writeRowID); err != nil {
+		return &Result{Error: err}
+	}
 
 	record, cell, tree, res := e.upsertRewriteRow(tableEntry, colDefs, updated, existingRowID, existingValues, withoutRowid, dmlPg)
 	if res != nil {
@@ -451,13 +461,13 @@ func (e *DMLExecutor) writeUpdatedRow(tableEntry *schema.Entry, colDefs []sql.Co
 	e.ctx.InvalidateRowIDCache(dmlPg, tableEntry.RootPage)
 
 	// Fire BEFORE UPDATE triggers before writing the updated row.
-	if res := e.fireUpsertUpdateTrigger(tableEntry, colDefs, updated, existingValues, existingRowID, e.fireBeforeUpdateTriggers); res != nil {
+	if res := e.fireUpsertUpdateTrigger(tableEntry, colDefs, updated, oldValues, existingRowID, writeRowID, e.fireBeforeUpdateTriggers); res != nil {
 		return res
 	}
 
 	newCell := &storage.Cell{
 		Type:    cell,
-		RowID:   existingRowID,
+		RowID:   writeRowID,
 		Payload: record,
 	}
 	if err := tree.InsertCell(newCell); err != nil {
@@ -466,17 +476,35 @@ func (e *DMLExecutor) writeUpdatedRow(tableEntry *schema.Entry, colDefs []sql.Co
 	// A split during InsertCell may have changed the tree root; persist it so
 	// later statements (e.g. the next VALUES tuple) write to the new root.
 	e.persistTreeRootPage(dmlPg, tableEntry.Name, tableEntry.RootPage, tree)
+	if err := e.writeUpdateIndexEntriesFor(tableEntry, colDefs, oldValues, existingRowID, updated, writeRowID); err != nil {
+		return &Result{Error: err}
+	}
 	// The re-inserted row already existed, so its rowid cannot extend the
 	// largest-rowid cache; the delete invalidated it and the next
 	// findNextRowID rescans (bumping here to the re-inserted rowid would
 	// drop the true maximum if this rowid is lower, e.g. rowid 1 after a
 	// rowid 2 was inserted by a previous VALUES tuple).
 
-	if res := e.fireUpsertUpdateTrigger(tableEntry, colDefs, updated, existingValues, existingRowID, e.fireAfterUpdateTriggers); res != nil {
+	if res := e.fireUpsertUpdateTrigger(tableEntry, colDefs, updated, oldValues, existingRowID, writeRowID, e.fireAfterUpdateTriggers); res != nil {
 		return res
 	}
 	// Carry the updated row back so RETURNING can project against it.
 	return &Result{Changes: 1, Row: updated}
+}
+
+// upsertWriteRowID resolves the rowid an UPSERT DO UPDATE row is written at.
+// For a rowid table whose INTEGER PRIMARY KEY column changed, SQLite moves
+// the cell to that new rowid; every other upsert keeps the original rowid.
+func (e *DMLExecutor) upsertWriteRowID(colDefs []sql.ColumnDef, updated []interface{}, existingRowID int64) (int64, *int64) {
+	idx := e.ipkAliasIndex(colDefs)
+	if idx < 0 || idx >= len(updated) || updated[idx] == nil {
+		return existingRowID, nil
+	}
+	newRowID, ok := execexpr.ToInt64(util.UnwrapColumnValue(updated[idx]))
+	if !ok || newRowID == existingRowID {
+		return existingRowID, nil
+	}
+	return newRowID, &newRowID
 }
 
 // upsertRewriteRow deletes the old row and encodes the replacement: WITHOUT
@@ -511,13 +539,14 @@ func (e *DMLExecutor) upsertRewriteRow(tableEntry *schema.Entry, colDefs []sql.C
 }
 
 // fireUpsertUpdateTrigger fires one DO UPDATE trigger phase (before or
-// after) when the target table has triggers.
-func (e *DMLExecutor) fireUpsertUpdateTrigger(tableEntry *schema.Entry, colDefs []sql.ColumnDef, updated, existingValues []interface{}, rowID int64, fire func(string, RowMap, RowMap) *Result) *Result {
+// after) when the target table has triggers. The NEW row uses the rowid the
+// updated record is actually written at; the OLD row keeps the original one.
+func (e *DMLExecutor) fireUpsertUpdateTrigger(tableEntry *schema.Entry, colDefs []sql.ColumnDef, updated, existingValues []interface{}, oldRowID, newRowID int64, fire func(string, RowMap, RowMap) *Result) *Result {
 	if !e.hasTriggersForTable(tableEntry.Name) {
 		return nil
 	}
-	newRow := buildRowMapFromValues(updated, colDefs, rowID)
-	oldRow := buildRowMapFromValues(existingValues, colDefs, rowID)
+	newRow := buildRowMapFromValues(updated, colDefs, newRowID)
+	oldRow := buildRowMapFromValues(existingValues, colDefs, oldRowID)
 	if trigResult := fire(tableEntry.Name, newRow, oldRow); trigResult.Error != nil {
 		return trigResult
 	}

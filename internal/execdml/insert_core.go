@@ -581,7 +581,7 @@ func (e *DMLExecutor) maintainIndexesOnInsert(tableEntry *schema.Entry, colDefs 
 		// [key..., PK...]; the tail is the locator the write-path recheck
 		// resolves, so the synthetic rowid is gone).
 		plan := e.wrTailPlanMemo(tableEntry, colDefs, colIndex, def)
-		if plan.valid() {
+		if plan.isResolved() {
 			indexValues = append(indexValues, wrIndexTailValues(plan, values)...)
 		} else {
 			indexValues = append(indexValues, rowID)
