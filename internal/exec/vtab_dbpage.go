@@ -8,7 +8,6 @@ import (
 	"github.com/pijalu/frigolite/internal/btree"
 	"github.com/pijalu/frigolite/internal/execdml"
 	"github.com/pijalu/frigolite/internal/execquery"
-	"github.com/pijalu/frigolite/internal/pager"
 	"github.com/pijalu/frigolite/internal/parse"
 	"github.com/pijalu/frigolite/internal/schema"
 	"github.com/pijalu/frigolite/internal/sql"
@@ -16,46 +15,6 @@ import (
 	"github.com/pijalu/frigolite/internal/util"
 	"github.com/pijalu/frigolite/internal/vtab"
 )
-
-// dbpagePageSource adapts a single database's pager to vtab.PageSource
-// (src/dbpage.c reads whole pages through the pager).
-type dbpagePageSource struct {
-	p *pager.Pager
-}
-
-// PageCount reports the number of pages in the file.
-func (s dbpagePageSource) PageCount() uint32 { return s.p.NumPages() }
-
-// PageSize reports the page size in bytes.
-func (s dbpagePageSource) PageSize() uint32 { return s.p.PageSize() }
-
-// ReadPage returns a copy of the raw page bytes: ReadPage hands back the
-// cached page itself, which callers must not alias.
-func (s dbpagePageSource) ReadPage(pgno uint32) ([]byte, error) {
-	pg, err := s.p.ReadPage(pgno)
-	if err != nil {
-		return nil, err
-	}
-	data := make([]byte, len(pg.Data))
-	copy(data, pg.Data)
-	return data, nil
-}
-
-// WritePage replaces the raw bytes of page pgno.
-func (s dbpagePageSource) WritePage(pgno uint32, data []byte) error {
-	if int(s.p.PageSize()) == 0 || uint32(len(data)) != s.p.PageSize() {
-		return fmt.Errorf("sqlite_dbpage: %d-byte page is not %d bytes", len(data), s.p.PageSize())
-	}
-	buf := make([]byte, len(data))
-	copy(buf, data)
-	return s.p.WritePage(&pager.Page{Data: buf, PageNum: pgno})
-}
-
-// TruncatePages drops all pages after n (src/dbpage.c INSERT with NULL data).
-// TruncatePages drops all pages after n. The deferred-file variant keeps the
-// pre-statement page images on disk until COMMIT, so a SAVEPOINT ... ROLLBACK
-// TO around the write can restore them (dbpage-720).
-func (s dbpagePageSource) TruncatePages(n uint32) error { return s.p.TruncateDeferFile(n) }
 
 // enginePageSources resolves ATTACHed schema names to their pagers.
 type enginePageSources struct {
@@ -70,7 +29,18 @@ func (p enginePageSources) PageSourceFor(schema string) (vtab.PageSource, bool) 
 	if !ok || ctx == nil || ctx.Pager == nil {
 		return nil, false
 	}
-	return dbpagePageSource{ctx.Pager}, true
+	return p.sourceFor(ctx), true
+}
+
+// sourceFor wraps one database's pager, carrying the empty-database rule the
+// page_count pragma applies (PRAGMA PageCount: a TEMP database with no temp
+// objects reports 0 pages even though its pager lazily holds page 1).
+func (p enginePageSources) sourceFor(ctx *DatabaseContext) vtab.PageSource {
+	src := dbpagePageSource{p: ctx.Pager}
+	if strings.EqualFold(ctx.Name, "TEMP") || strings.EqualFold(ctx.Name, "TEMPORARY") {
+		src.empty = func() bool { return !p.e.hasTempTables() && ctx.Pager.NumPages() <= 1 }
+	}
+	return src
 }
 
 // AllPageSources implements vtab.PageSourceProvider: every database of the
@@ -85,7 +55,7 @@ func (p enginePageSources) AllPageSources() []vtab.NamedPageSource {
 		if ctx.IsTemp {
 			name = "temp"
 		}
-		out = append(out, vtab.NamedPageSource{Schema: name, Src: dbpagePageSource{ctx.Pager}})
+		out = append(out, vtab.NamedPageSource{Schema: name, Src: p.sourceFor(ctx)})
 	}
 	return out
 }

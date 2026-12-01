@@ -3644,3 +3644,43 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   while preserving the exact (docid, column, position) dedupe. Pin the
   invariant, not the timing: a sortedness/dedupe unit test plus a coarse
   VACUUM tripwire is enough (pre-fix 4000-doc VACUUM 37.5s, post-fix 1.4s).
+- **An index-seek bound keeps its own storage class when C says the affinity
+  cannot change it.** wherecode.c clears a key's affinity-string entry when
+  `sqlite3ExprNeedsNoAffinityChange(pRight, zAff)` (expr.c:3000) — INTEGER/FLOAT
+  under numeric-or-higher affinity, TEXT under TEXT, BLOBs, and a numeric probe
+  on the rowid (iColumn<0). Applying the column's affinity unconditionally
+  rounds a big integer probe to a double, the key collapses onto the stored key
+  and an exclusive range finds nothing (affinity2-600/601: `3175546974276630385
+  < c0` over `REAL UNIQUE` → 0 rows instead of 1). The same rule covers range
+  keys (`updateRangeAffinityStr`), so seek terms must carry the bound's source
+  expression, BETWEEN's high endpoint included.
+- **A vtab join operand's column-use list is per FROM term, never the
+  statement's.** `colUsed` comes from resolve.c's per-table column markers, so
+  collecting refs against the FIRST FROM term (as the single-table helper does)
+  makes `vtabNeededColumns` reduce the inner instance to the outer alias's
+  columns; the join row map then maps the shortened row onto the full column
+  list and every unnamed column reads NULL (rtree1-9.2:
+  `SELECT count(*) FROM bar b1, bar b2 WHERE b1.minX <= b2.maxX` → 0 instead of
+  1600; `SELECT b1.id, b2.maxX` → `1|NULL`). Symptom tip: when a failure moves
+  between sibling assertions depending on what ran before, and a standalone
+  probe of the same SQL passes, the statement shape (which columns are
+  projected) is the variable — trim the generated test to a prologue plus the
+  failing block instead of guessing at preceding state.
+- **sqlite_dbpage writes target the row's HIDDEN schema column.** dbpage.c
+  `dbpageUpdate` resolves the database from `sqlite3FindDbName(argv[4])` (NULL →
+  main, unknown → "no such schema"), refuses a pgno move ("cannot insert"),
+  requires exactly one page of data ("bad page value"), and truncates only the
+  named database. Writing `sources[0]` unconditionally turned an aux
+  `UPDATE ... WHERE schema='aux1'` into a main-file write, so the intended
+  corruption never happened and `PRAGMA aux1.integrity_check` correctly said
+  ok (dbpage-250). The engine's integrity walker already reports the zeroed
+  btree page ("database disk image is malformed") once the write lands.
+- **A database with no committed pages has no rows in sqlite_dbpage.** The
+  unqualified instance scans every attached schema, and sqlite3BtreeLastPage
+  reports 0 pages for a database whose only content is the lazily allocated
+  page 1 — so a clean TEMP database is invisible (PRAGMA temp.page_count = 0).
+  Our TEMP pager holds page 1 with the DEFAULT page size, so exposing it made
+  `UPDATE sqlite_dbpage SET data=<main page 1> WHERE pgno=1` also target the
+  temp pager and fail the page-size check (resetdb-710: 512-byte page 1 vs a
+  1024-byte temp pager). The dbpage source now applies the same empty rule the
+  page_count pragma does (internal/exec/vtab_dbpage.go).

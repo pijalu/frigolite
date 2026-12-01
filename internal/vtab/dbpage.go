@@ -205,9 +205,11 @@ func (c *dbpageCursor) Column(idx int) (interface{}, error) {
 	return nil, fmt.Errorf("sqlite_dbpage: invalid column index %d", idx)
 }
 
-// UpdateRow implements RowUpdater (dbpageUpdate's UPDATE path): pgno and
-// schema identify the page, data carries the new bytes. The new data must be
-// exactly one page.
+// UpdateRow implements RowUpdater (dbpageUpdate's UPDATE path): pgno, data and
+// the HIDDEN schema identify the write. The new data must be exactly one page.
+// A schema the statement did not change arrives with its current value (the
+// VDBE supplies every column), so the row's schema entry identifies the target
+// database; NULL means main, exactly like dbpage.c's iDb lookup on argv[4].
 func (v *dbpageVTab) UpdateRow(oldValues, values []interface{}) error {
 	if len(values) <= dbpageColumnDATA {
 		return fmt.Errorf("sqlite_dbpage: update needs pgno and data")
@@ -216,11 +218,22 @@ func (v *dbpageVTab) UpdateRow(oldValues, values []interface{}) error {
 	if !ok || pgno < 1 {
 		return fmt.Errorf("sqlite_dbpage: invalid pgno")
 	}
+	// dbpage.c refuses a row-move: the OLD pgno (argv[0]) and the rowid
+	// (argv[1]) must both equal the new pgno ("cannot insert").
+	if len(oldValues) > dbpageColumnPGNO {
+		if oldPgno, ok := asInt64(oldValues[dbpageColumnPGNO]); ok && oldPgno != pgno {
+			return fmt.Errorf("sqlite_dbpage: cannot insert")
+		}
+	}
+	src, err := v.sourceForRow(values)
+	if err != nil {
+		return err
+	}
 	data, err := pageBlobOf(values[dbpageColumnDATA])
 	if err != nil {
 		return err
 	}
-	return v.writePage(pgno, data)
+	return writePageTo(src, pgno, data)
 }
 
 // InsertRow implements RowUpdater (dbpageUpdate's INSERT path, which acts as
@@ -235,25 +248,32 @@ func (v *dbpageVTab) InsertRow(values []interface{}) (int64, error) {
 	if !ok || pgno < 1 {
 		return 0, fmt.Errorf("sqlite_dbpage: invalid pgno")
 	}
-	if values[dbpageColumnDATA] == nil {
-		// Truncate every source down to the target page count; only the
-		// source owning pgno keeps that many pages (single-source instances
-		// are unaffected by other schemas).
-		for _, ns := range v.sources {
-			n := ns.Src.PageCount()
-			if uint64(n) > uint64(pgno) {
-				if err := ns.Src.TruncatePages(uint32(pgno)); err != nil {
-					return 0, err
-				}
+	src, err := v.sourceForRow(values)
+	if err != nil {
+		return 0, err
+	}
+	var data interface{}
+	if len(values) > dbpageColumnDATA {
+		data = values[dbpageColumnDATA]
+	}
+	if data == nil {
+		// dbpage.c truncates ONLY the schema the row names (iDbTrunc), and
+		// only down to pgno-1 pages; pgno<=1 leaves the file untouched.
+		if pgno <= 1 {
+			return pgno, nil
+		}
+		if n := src.PageCount(); uint64(n) > uint64(pgno-1) {
+			if err := src.TruncatePages(uint32(pgno - 1)); err != nil {
+				return 0, err
 			}
 		}
 		return pgno, nil
 	}
-	blob, err := pageBlobOf(values[dbpageColumnDATA])
+	blob, err := pageBlobOf(data)
 	if err != nil {
 		return 0, err
 	}
-	if err := v.writePage(pgno, blob); err != nil {
+	if err := writePageTo(src, pgno, blob); err != nil {
 		return 0, err
 	}
 	return pgno, nil
@@ -264,16 +284,42 @@ func (v *dbpageVTab) DeleteRow(oldValues []interface{}) error {
 	return fmt.Errorf("sqlite_dbpage: cannot delete")
 }
 
-// writePage locates the source owning the row's schema (default: the first
-// bound source) and writes the page, extending the file when pgno exceeds
-// the current page count.
-func (v *dbpageVTab) writePage(pgno int64, data []byte) error {
+// sourceForRow resolves the page source named by a write row's HIDDEN schema
+// column (dbpage.c's sqlite3FindDbName on argv[4]); NULL selects main, an
+// unknown name is "no such schema".
+func (v *dbpageVTab) sourceForRow(values []interface{}) (PageSource, error) {
 	if len(v.sources) == 0 {
-		return fmt.Errorf("sqlite_dbpage: no database")
+		return nil, fmt.Errorf("sqlite_dbpage: no database")
 	}
-	src := v.sources[0].Src
+	if len(values) <= dbpageColumnSCHEMA || values[dbpageColumnSCHEMA] == nil {
+		return v.sources[0].Src, nil
+	}
+	schema, ok := values[dbpageColumnSCHEMA].(string)
+	if !ok {
+		if b, isBytes := values[dbpageColumnSCHEMA].([]byte); isBytes {
+			schema, ok = string(b), true
+		}
+	}
+	if !ok {
+		return nil, fmt.Errorf("sqlite_dbpage: no such schema")
+	}
+	for _, ns := range v.sources {
+		if strings.EqualFold(ns.Schema, schema) {
+			return ns.Src, nil
+		}
+	}
+	return nil, fmt.Errorf("sqlite_dbpage: no such schema")
+}
+
+// writePageTo writes one page into src, rejecting a pgno past the file's end
+// (dbpage.c's sqlite3PagerGet failure) and data that is not exactly one page
+// (dbpage.c's "bad page value" size test).
+func writePageTo(src PageSource, pgno int64, data []byte) error {
 	if uint64(pgno) > uint64(src.PageCount()) {
 		return fmt.Errorf("sqlite_dbpage: no such page: %d", pgno)
+	}
+	if sz := src.PageSize(); uint32(len(data)) != sz {
+		return fmt.Errorf("sqlite_dbpage: bad page value")
 	}
 	return src.WritePage(uint32(pgno), data)
 }
