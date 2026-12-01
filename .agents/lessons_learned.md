@@ -3713,3 +3713,23 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   `no-such-file` and `file2.txt` look like junk but are fixtures referenced by
   `testdata/*.json`; deleting them breaks the harness. Only unreferenced
   artifacts (compiled binaries, `PK`, throwaway scripts) are safe.
+- **Moving the tests out of the root silently halved the coverage gate's
+  meaning AND broke it.** `go test -c -cover ./tests` instruments the package
+  under test; `tests/` holds only `_test.go` files, so it printed
+  `coverage: [no statements]`, wrote no covmeta, every shard uploaded nothing
+  and `merge_coverage_gate.sh` failed with "expected 48 coverdata directories,
+  got 0". Instrument the engine explicitly (`-coverpkg=github.com/pijalu/
+  frigolite`) to keep the pre-move semantics; merged total is 67.9%.
+- **Build-tag-gated test files are invisible to the fast gate.** `//go:build
+  race` files are not compiled by `go build`, `go vet`, `staticcheck` or a plain
+  `go test`, so a broken one (unused import) shipped green through every local
+  check and the PR tier, then failed all 49 `-race` jobs on main. Any file that
+  only compiles under a tag must be compiled by the fast gate:
+  `go vet -tags race ./tests` costs seconds and is now in the lint job and the
+  pre-commit hook.
+- **Artifact names must include `github.run_attempt`.** `rerun-failed-jobs` is
+  the whole point of auto-retry, but upload-artifact v4 rejects a duplicate
+  name inside one run, so a retried shard would fail forever at upload. Put the
+  attempt in the name and make the consumer dedupe by shard index (highest
+  attempt wins) instead of asserting a raw directory count — verified with 49
+  artifacts collapsing to 48 and 47 still failing.

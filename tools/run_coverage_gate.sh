@@ -13,7 +13,11 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/frigolite-coverage.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 echo "== build sharded root coverage binary =="
-go test -c -covermode=set -cover -o "$work/frigolite.test" ./tests
+# `tests/` holds only _test.go files, so a bare `-cover` would instrument zero
+# statements ("coverage: [no statements]") and upload no coverdata. Instrument
+# the engine package explicitly, which is what the pre-move root gate measured.
+go test -c -covermode=set -cover -coverpkg=github.com/pijalu/frigolite \
+  -o "$work/frigolite.test" ./tests
 
 echo "== run sharded JSON harness with coverage =="
 set +e
