@@ -36,6 +36,16 @@ type indexSeekTerm struct {
 	op   string // "=", "<", "<=", ">", ">=", "LIKE", "GLOB", "BETWEEN"
 	val  interface{}
 	val2 interface{}
+	// boundExpr is the expression the bound value was evaluated from (the
+	// comparison's constant side / a BETWEEN endpoint). It decides whether the
+	// seek key takes the column's affinity at all: expr.c
+	// sqlite3ExprNeedsNoAffinityChange drops numeric-or-higher affinity for an
+	// INTEGER/FLOAT constant, so a large integer keeps its INTEGER storage
+	// class and sqlite3IntFloatCompare decides against a REAL index key
+	// (affinity2-600: 3175546974276630385 < c0 on a REAL UNIQUE column).
+	boundExpr sql.Expr
+	// boundExpr2 is the BETWEEN high endpoint (see boundExpr).
+	boundExpr2 sql.Expr
 	// scanLocalOnly marks a LIKE/complete-GLOB term whose matcher calls the
 	// regular scan elides (select_like_opt.go — the sqlite3_like_count
 	// contract): when such a term drives the seek's own bounds the plan
@@ -336,7 +346,7 @@ func (e *SelectEngine) indexSeekPlanStep(plan *indexSeekPlan, terms []indexSeekT
 			plan.empty = true
 			return false
 		}
-		plan.eq = append(plan.eq, e.indexSeekAffinityValue(colDefs, col, term.val))
+		plan.eq = append(plan.eq, e.indexSeekAffinityValue(colDefs, col, term.val, term.boundExpr))
 		return true
 	}
 	lo, hi, ok := e.indexSeekRangeTerms(plan, terms, allowed, colDefs, col)
@@ -385,12 +395,6 @@ func (e *SelectEngine) indexSeekRangeTerms(plan *indexSeekPlan, terms []indexSee
 	if lo == nil && hi == nil {
 		return nil, nil, false
 	}
-	if lo != nil {
-		lo.val = e.indexSeekAffinityValue(colDefs, col, lo.val)
-	}
-	if hi != nil {
-		hi.val = e.indexSeekAffinityValue(colDefs, col, hi.val)
-	}
 	return lo, hi, true
 }
 
@@ -417,13 +421,14 @@ func (e *SelectEngine) extendIndexSeekRange(plan *indexSeekPlan, t indexSeekTerm
 func (e *SelectEngine) indexSeekBoundFor(t indexSeekTerm, colDefs []sql.ColumnDef, col string) (*indexSeekBound, *indexSeekBound) {
 	switch t.op {
 	case ">", ">=", "<", "<=":
-		b := &indexSeekBound{op: t.op, val: t.val}
+		b := &indexSeekBound{op: t.op, val: e.indexSeekAffinityValue(colDefs, col, t.val, t.boundExpr)}
 		if t.op == ">" || t.op == ">=" {
 			return b, nil
 		}
 		return nil, b
 	case "BETWEEN":
-		return &indexSeekBound{op: ">=", val: t.val}, &indexSeekBound{op: "<=", val: t.val2}
+		return &indexSeekBound{op: ">=", val: e.indexSeekAffinityValue(colDefs, col, t.val, t.boundExpr)},
+			&indexSeekBound{op: "<=", val: e.indexSeekAffinityValue(colDefs, col, t.val2, t.boundExpr2)}
 	case "LIKE", "GLOB":
 		// The prefix range is only sound on a TEXT-affinity column: SQLite's
 		// LIKE/GLOB optimization requires TEXT affinity (where.c), because a
@@ -500,7 +505,7 @@ func (e *SelectEngine) indexSeekBinaryTerm(v *sql.BinaryOp, tableEntry *schema.E
 		if sides[0] == v.Right {
 			op = flipComparisonOp(op)
 		}
-		return indexSeekTerm{col: col, op: op, val: val}, true
+		return indexSeekTerm{col: col, op: op, val: val, boundExpr: sides[1]}, true
 	}
 	return indexSeekTerm{}, false
 }
@@ -534,7 +539,7 @@ func (e *SelectEngine) indexSeekExpressionTerm(operand, bound sql.Expr, op strin
 	if flipSides {
 		op = flipComparisonOp(op)
 	}
-	return indexSeekTerm{col: text, op: op, val: val}, true
+	return indexSeekTerm{col: text, op: op, val: val, boundExpr: bound}, true
 }
 
 // seekOuterExprValue evaluates a correlated expression bound against the
@@ -614,7 +619,7 @@ func (e *SelectEngine) indexSeekBetweenTerm(v *sql.Between, tableEntry *schema.E
 	if !ok1 || !ok2 {
 		return indexSeekTerm{}, false
 	}
-	return indexSeekTerm{col: col, op: "BETWEEN", val: lo, val2: hi}, true
+	return indexSeekTerm{col: col, op: "BETWEEN", val: lo, val2: hi, boundExpr: v.Low, boundExpr2: v.High}, true
 }
 
 // indexSeekLikeTerm resolves a LIKE/GLOB conjunct to its literal-prefix lower
@@ -771,19 +776,101 @@ func (e *SelectEngine) indexSeekColumnType(colDefs []sql.ColumnDef, col string) 
 // indexSeekAffinityValue applies the key column's declared affinity to a seek
 // constant: the index stores affinity-converted keys, so the probe must carry
 // the same conversion (vdbe.c's OP_Affinity before the seek).
-func (e *SelectEngine) indexSeekAffinityValue(colDefs []sql.ColumnDef, col string, val interface{}) interface{} {
+//
+// The conversion is skipped whenever C's sqlite3ExprNeedsNoAffinityChange
+// says the constant cannot change storage class under that affinity — in
+// particular an INTEGER/FLOAT constant under numeric-or-higher affinity, which
+// is why `3175546974276630385 < c0` over a REAL column keeps the integer and
+// compares exactly (sqlite3IntFloatCompare) instead of rounding it to
+// 3.1755469742766305e+18 and comparing equal (affinity2-600).
+func (e *SelectEngine) indexSeekAffinityValue(colDefs []sql.ColumnDef, col string, val interface{}, boundExpr sql.Expr) interface{} {
 	if val == nil {
 		return nil
 	}
 	for i := range colDefs {
 		if strings.EqualFold(colDefs[i].Name, col) {
+			if seekBoundNeedsNoAffinity(boundExpr, util.Affinity(colDefs[i].Type), colDefs) {
+				return val
+			}
 			return util.ApplyColumnAffinity(val, colDefs[i].Type)
 		}
 	}
 	if typeName := e.indexExprAffinityType(col, colDefs); typeName != "" {
+		if seekBoundNeedsNoAffinity(boundExpr, util.Affinity(typeName), colDefs) {
+			return val
+		}
 		return util.ApplyColumnAffinity(val, typeName)
 	}
 	return val
+}
+
+// seekBoundNeedsNoAffinity mirrors expr.c sqlite3ExprNeedsNoAffinityChange,
+// which wherecode.c's codeAllEqualityTerms applies to each index key: when it
+// returns true the key's affinity string entry is cleared and the bound keeps
+// its own storage class. Numeric-or-higher affinities are 'I', 'R' and 'N' in
+// this engine's affinity alphabet (util.Affinity).
+func seekBoundNeedsNoAffinity(expr sql.Expr, aff rune, colDefs []sql.ColumnDef) bool {
+	if aff == 0 { // no affinity: nothing to change
+		return true
+	}
+	expr, unaryMinus := stripAffinityWrappers(expr)
+	numeric := aff == 'I' || aff == 'R' || aff == 'N'
+	switch v := expr.(type) {
+	case *sql.NumericLit:
+		return numeric
+	case *sql.StringLit:
+		return !unaryMinus && aff == 'T'
+	case *sql.BlobLit:
+		return !unaryMinus
+	case *sql.ColumnRef:
+		// A rowid column has no declared affinity (iColumn < 0 in C) and a
+		// numeric probe is already in its storage class. A declared column
+		// that happens to be named "rowid" resolves to itself, not the
+		// rowid, so it keeps its own affinity.
+		return numeric && isRowidColumnName(v.Name) && !declaresColumn(colDefs, v.Name)
+	}
+	return false
+}
+
+// stripAffinityWrappers removes the parentheses and unary +/- signs C's
+// sqlite3ExprNeedsNoAffinityChange looks through before classifying the
+// constant, reporting whether a unary minus appeared.
+func stripAffinityWrappers(expr sql.Expr) (sql.Expr, bool) {
+	unaryMinus := false
+	for {
+		switch v := expr.(type) {
+		case *sql.ParenExpr:
+			expr = v.Expr
+		case *sql.UnaryOp:
+			if v.Operator != "+" && v.Operator != "-" {
+				return expr, unaryMinus
+			}
+			if v.Operator == "-" {
+				unaryMinus = true
+			}
+			expr = v.Operand
+		default:
+			return expr, unaryMinus
+		}
+	}
+}
+
+// declaresColumn reports whether the table declares a real column with this
+// name (a shadowing declaration takes the reference off the rowid).
+func declaresColumn(colDefs []sql.ColumnDef, name string) bool {
+	for i := range colDefs {
+		if strings.EqualFold(colDefs[i].Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRowidColumnName reports whether a bare column reference names the rowid
+// (sqlite3IsRowid: "rowid", "_rowid_" or "oid").
+func isRowidColumnName(name string) bool {
+	return strings.EqualFold(name, "rowid") || strings.EqualFold(name, "_rowid_") ||
+		strings.EqualFold(name, "oid")
 }
 
 // indexExprAffinityType resolves an expression index key's result affinity
