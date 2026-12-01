@@ -3385,6 +3385,15 @@ func TestSQLiteSuite(t *testing.T) {
 		t.Skip("SQLite corpus is opt-in: set FRIGOLITE_TEST=<family substring> or run the sharded gate (tools/run_json_shards.sh)")
 	}
 	runSlow := os.Getenv("FRIGOLITE_RUN_SLOW") != ""
+	skipRequested := harnessSkippedFamilies()
+	if len(skipRequested) > 0 {
+		names := make([]string, 0, len(skipRequested))
+		for name := range skipRequested {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		t.Logf("FRIGOLITE_SKIP_FAMILIES excludes %d family/families: %s", len(names), strings.Join(names, ", "))
+	}
 	// Bound the process memory: the corpus is ~1.2k families and a few of
 	// them (sort: a 500-row recursive CTE) hold ~1.4 GB live. Go returns
 	// freed pages to the OS lazily, so without a soft limit the resident
@@ -3428,6 +3437,9 @@ func TestSQLiteSuite(t *testing.T) {
 			continue
 		}
 		if _, ok := unsupportedTestFiles[base]; ok {
+			continue
+		}
+		if _, ok := skipRequested[base]; ok {
 			continue
 		}
 		familyPaths[base] = append(familyPaths[base], fpath)
@@ -6557,6 +6569,24 @@ func harnessGCPercent() int {
 		return 0
 	}
 	return value
+}
+
+// harnessSkippedFamilies returns the family names excluded by
+// FRIGOLITE_SKIP_FAMILIES (comma-separated, exact base names).
+//
+// This is an execution-profile knob, not a corpus gap list: the `-race` tier
+// sets it for families whose live footprint the race detector multiplies past
+// the runner's memory. Those families still run in the non-race coverage tier,
+// so the corpus contract stays covered — only the instrumentation differs.
+func harnessSkippedFamilies() map[string]string {
+	skipped := make(map[string]string)
+	for _, name := range strings.Split(os.Getenv("FRIGOLITE_SKIP_FAMILIES"), ",") {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			skipped[name] = "FRIGOLITE_SKIP_FAMILIES"
+		}
+	}
+	return skipped
 }
 
 // flattenResultNull renders result rows using a per-file NULL token

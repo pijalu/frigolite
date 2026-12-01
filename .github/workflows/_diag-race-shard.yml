@@ -53,6 +53,7 @@ jobs:
         FRIGOLITE_SHARD_TIMEOUT: 120m
         FRIGOLITE_SHARD_PARALLEL: '1'
         FRIGOLITE_MEM_LIMIT: ${{ inputs.mem_limit }}
+        FRIGOLITE_SKIP_FAMILIES: multiplex
       run: |
         set +e
         bash tools/run_json_shards.sh "$RUNNER_TEMP/frigolite-race/frigolite.test" 1 \
