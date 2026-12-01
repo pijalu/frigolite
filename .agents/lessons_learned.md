@@ -3743,7 +3743,7 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   tree with `cp artifacts/x/coverdata/* dest/` (trailing `/*`), not
   `cp -R .../coverdata dest/`.
 - **A soft heap limit cannot bound live data — measure MemAvailable, not
-  confidence.** SDK `Race JSON Harness (shard 19)` kept dying with exit 143
+  confidence.** The `Race JSON Harness (shard 19)` job kept dying with exit 143
   ("runner has received a shutdown signal"). The runner's own
   `/proc/meminfo` sampling showed MemAvailable falling 14.8 GiB → 134 MiB, so
   it was memory exhaustion, and FRIGOLITE_MEM_LIMIT 1500 *and* 400 both hit the
