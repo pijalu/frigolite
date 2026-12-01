@@ -166,7 +166,7 @@ func (e *SelectEngine) joinNotAFunctionError(join sql.JoinClause) (res *Result, 
 // two carray instances).
 func (e *SelectEngine) materializeVtabModuleJoin(s *sql.SelectStmt, join sql.JoinClause, currentMaps []RowMap) ([]RowMap, []sql.ColumnDef, string, []int, error) {
 	materialize := func(outer RowMap) ([]sql.ColumnDef, [][]interface{}, []int64, error) {
-		opts := e.vtabScanOptions(s)
+		opts := e.vtabScanOptionsFor(s, join.Table.Name, join.Table.As)
 		opts.JoinOn = join.On
 		opts.TableName = joinTableName(join)
 		opts.OuterRow = outer

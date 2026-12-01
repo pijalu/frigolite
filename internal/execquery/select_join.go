@@ -705,7 +705,7 @@ func (e *SelectEngine) joinVtabScanOptions(
 	s *sql.SelectStmt, join sql.JoinClause, tableName string, outer RowMap,
 	residual *sql.Expr, callPlanAware *bool,
 ) VtabScanOptions {
-	opts := e.vtabScanOptions(s)
+	opts := e.vtabScanOptionsFor(s, join.Table.Name, join.Table.As)
 	opts.JoinOn = join.On
 	opts.TableName = tableName
 	opts.OuterRow = outer
