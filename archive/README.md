@@ -18,6 +18,8 @@ source of truth**. They are kept for reference only.
 | `plans/` | The prior `plans/` tree: `MASTER_PLAN.md`, `GOAL_SCHEDULE.md`, `TEST_TAXONOMY.md`, `DEFERRED.md` (WAL + incorrectly-deferred engine gaps), `NOT_APPLICABLE.md` (incorrectly-skipped features), `subplans/`, `tasks/`, `tdd/`, `PACKAGES_*.txt`, and the pre-existing `archive`/`archive-old`. |
 | `portplan-legacy/` | The prior per-task files (`TASK_G0_FOUNDATION.md` … `TASK_G6_TRIAGE.md`) and `G6_TRIAGE_STATUS.md`. |
 
+| `2026-11-root-docs/` | Session documents that used to sit in the repo root (`blocker.md`, `handover.md`, `FLEET-STATE.md`, `REVIEW.md`, `PLAN_S29/30/31.md`, `PERFORMANCE_REANALYSIS.md`, `DML_PERFORMANCE.md`, `TESTGEN_BASELINE.md`). Historical records; see that directory's README. |
+
 ## Why these were archived
 
 The previous plan moved a large set of **real, implementable** features into

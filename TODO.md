@@ -1,5 +1,17 @@
 # TODO — the live restart index
 
+> **Repo layout + CI tiers (2026-12-01)**: the whole behavioural suite now lives
+> in `tests/` (package `tests`, 465 files) so the module root holds engine source
+> only; engine-internal pins use the read-only accessors in `testsupport.go`.
+> Fixtures resolve through `repoPath(t, ...)`, never the working directory.
+> CI is split by cost: pull requests run the key elements
+> (`.github/workflows/ci-fast.yml` — build/vet/staticcheck/complexity, SOLID,
+> cross-engine pins, the SQLite compatibility test, and the key corpus families
+> via `tools/run_harness_smoke.sh`); the complete 48-shard race corpus, the
+> sharded coverage gate and the native race shards run on `main` pushes, tags
+> and nightly (`.github/workflows/ci.yml`). The stale root session documents
+> moved to `archive/2026-11-root-docs/`.
+>
 > Current mid-unit detail: **residue slices 1–4 COMPLETE — the backlog is empty**
 > Slice 1 (fts3b VACUUM reload) landed in `97c04d53f`; slices 2–4 in this
 > session, one commit each:

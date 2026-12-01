@@ -23,7 +23,7 @@ subset of SQL. Zero external dependencies, zero CGO, zero sqlite3 CLI needed.
 - **EXPLAIN / EXPLAIN QUERY PLAN**
 - **In-memory and file-based** databases (`:memory:` or file path)
 - **B-tree storage** with cursor-based access
-- **842 tests** (64 hand-written + 778 auto-converted from SQLite suite)
+- **1,485 test functions** in `tests/` plus a 1,168-family SQLite corpus (`testdata/`)
 - **Command-line shell** included
 
 ## Quick Start
@@ -127,47 +127,87 @@ go run github.com/pijalu/frigolite/cmd/frigolite mydb.db
 
 ## Tests
 
-```bash
-# Run all tests
-make test
+The behavioural suite lives in its own package, `tests/` — the module root
+holds only the engine:
 
-# Run with coverage
+```bash
+# Native suite (fast: no corpus)
+go test ./tests/
+
+# Everything, including the driver wrapper and internal packages
+go test ./...
+
+# Coverage profile
 make test-cover
 
-# Run benchmarks
+# Benchmarks
 make bench
 ```
 
-**842 test functions** — all passing, zero external dependencies.
+The SQLite compatibility corpus is **opt-in**: it is driven from the
+`testdata/*.json` families and judged on its leaf delta against the checked-in
+baseline, never on a raw pass/fail count.
+
+```bash
+# Key families only (the pull-request gate, ~1-2 min)
+tools/run_harness_smoke.sh
+
+# One family (substring match) — the way to reproduce a single failure
+FRIGOLITE_TEST=join go test ./tests/ -run '^TestSQLiteSuite$' -v
+
+# The complete corpus, sharded (the push / nightly gate)
+go test -c -o /tmp/frigolite.test ./tests
+tools/run_json_shards.sh /tmp/frigolite.test 8
+```
+
+Test counts: **1,485 test functions in `tests/`** plus **1,168 corpus
+families** in `testdata/`.
+
+### Continuous integration
+
+CI is split by cost. Pull requests run the key elements
+(`.github/workflows/ci-fast.yml`: build, vet, staticcheck, complexity ratchet,
+SOLID, cross-engine pins, the SQLite compatibility test, and the key corpus
+families) and finish in minutes. The complete corpus (48-way race shards), the
+sharded coverage gate and the native race shards run on pushes to `main`, on
+tags and nightly (`.github/workflows/ci.yml`).
 
 ## Architecture
 
 ```
 frigolite/
-├── frigolite.go              # Public API: Open/Close/Exec/Query
-├── frigolite_test.go          # Integration tests
-├── frigolite_solid_test.go    # SOLID architecture verification tests
-├── frigolite_*_test.go        # Feature-specific tests (50+ tests)
-├── frigolite_sqlite_compat_test.go  # 778 auto-generated SQLite compat tests
+├── frigolite.go              # Public API: Open/Close/Exec/Query/Prepare
+├── frigolite_*.go            # Connection surface: backup, blob, stmt, vacuum,
+│                             #   snapshot, serialize, hooks, script, status
+├── testsupport.go            # Read-only shims the tests/ package needs
 │
-├── internal/
-│   ├── util/      # Varint, CRC32, value comparison
-│   ├── storage/   # SQLite file format (pages, cells, records, header)
-│   ├── pager/     # Page cache, file I/O, in-memory store
-│   ├── btree/     # B+Tree with cursor (insert, delete, seek)
-│   ├── sql/       # Lexer + recursive-descent parser → AST
-│   ├── exec/      # Query execution engine
-│   ├── schema/    # sqlite_schema table management
-│   ├── function/  # Scalar + aggregate SQL functions (60+ functions)
-│   └── vtab/      # Virtual table module system (generate_series, etc.)
+├── tests/                    # The behavioural suite (465 files, one package)
+│   ├── frigolite_*_test.go   # Engine pins and features, by area
+│   ├── frigo*_test.go        # Driver-wrapper and integration tests
+│   └── testpaths_test.go     # repoRoot helpers for committed fixtures
 │
 ├── frigodb/                  # database/sql driver wrapper
-├── _examples/
-│   ├── native/               # Native API example
-│   └── driver/               # database/sql driver example
-├── cmd/frigolite/            # Interactive CLI shell (separate module)
+├── cmd/
+│   ├── frigolite/            # Interactive CLI shell (separate module)
+│   ├── demo/                 # Native API + driver examples
+│   └── probe31/              # WAL probe utility
+├── internal/                 # 27 packages, layered (see AGENTS.md)
+│   ├── storage/ pager/ btree/          # file format, page cache, B+Tree
+│   ├── sql/ parse/                     # lexer and LALR(1) parser
+│   ├── exec/ execddl/ execdml/         # execution coordinator and DDL/DML
+│   ├── execquery/ execexpr/            # SELECT planning, expressions
+│   ├── execpragma/ execconstraint/     # pragmas, foreign keys
+│   ├── exectrigger/ schema/ rename/    # triggers, sqlite_schema, ALTER
+│   ├── function/ fts/ fts5/ vtab/      # functions and extensions
+│   ├── lockreg/ quota/ recover/        # locking, quota, .recover
+│   └── auth/ multiplex/ normalize/     # authorizer, VFS, filename handling
+├── testdata/                 # 1,168 corpus families (JSON, opt-in)
+├── testgen/                  # TCL-transpiled tests (opt-in via build tag)
+├── tools/                    # oracle, shard runners, tcl2go, quality gates
 ├── benchmarks/               # Performance benchmarks
-└── build/                    # CLI binary output
+├── portplan/ plan/           # Live plan, design, dated handoffs
+├── archive/                  # Superseded plans and session documents
+└── build/                    # CLI binary output (gitignored)
 ```
 
 ## SQL Support
@@ -226,4 +266,4 @@ GNU General Public License v3.0 — see [LICENSE](LICENSE).
 - **Interface Segregation**: Small, focused interfaces
 - **Dependency Inversion**: High-level packages depend on abstractions
 - **Go Idioms**: `io.ReaderAt`/`io.WriterAt`, `sync.RWMutex`, error wrapping
-- **Test Coverage**: 842 tests, all green
+- **Test Coverage**: native suite green in `go test ./...`; corpus gated on its leaf delta

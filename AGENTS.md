@@ -48,9 +48,13 @@ dependencies.
 ```
 frigolite/
 ├── frigolite.go              # Public API: Open/Close/Exec/Query
-├── frigolite_test.go          # Integration tests
-├── frigolite_*_test.go        # Feature-specific tests
-├── frigolite_harness_test.go  # JSON-driven SQLite compat test harness (1002 files)
+├── frigolite_*.go            # backup, blob, stmt, vacuum, snapshot, hooks, script
+├── testsupport.go            # Read-only shims for the tests/ package (not public API)
+│
+├── tests/                    # The whole behavioural suite (package tests)
+│   ├── frigolite_harness_test.go  # JSON-driven SQLite compat harness (1,168 families)
+│   ├── frigolite_*_test.go        # Engine pins and feature tests
+│   └── testpaths_test.go          # repoRoot helpers for committed fixtures
 │
 ├── internal/
 │   ├── auth/      # SQL authorizer framework
@@ -93,7 +97,7 @@ frigolite/
 - **No CGO** — pure Go only
 - **No sqlite3 CLI** — fully standalone
 - **SQLite file format** — compatible with standard `.db` files
-- **Test coverage** — 1,002 JSON-driven harness tests (converted from SQLite TCL suite) + hand-written unit tests
+- **Test coverage** — 1,485 native test functions in `tests/` + a 1,168-family JSON corpus (converted from the SQLite TCL suite)
 
 ## Important Implementation Notes
 
@@ -137,11 +141,26 @@ Frigolite supports a useful subset of SQLite SQL:
 - zipfile extension (G6)
 
 ### Test Architecture
-- `frigolite_harness_test.go` is the SQLite compatibility harness
-- It reads JSON test cases from `testdata/*.json` (1,002 files, converted from SQLite TCL tests)
-- Each JSON file contains named test cases with SQL steps and expected results
-- Tests are run via `FRIGOLITE_TEST=<pattern> go test -run "^TestSQLiteSuite$"`
-- Slow/unsupported tests are listed in `slowTestFiles`/`unsupportedTestFiles` maps in the harness
+- **All tests live in `tests/` (package `tests`)**, one level below the module
+  root — the root directory holds engine source only. Tests that need engine
+  internals use the read-only accessors in `testsupport.go` (`TestEngine`,
+  `TestPager`, `TestClosedFlag`, `TestLastErr`, `TestSQL`, plus the script/URI
+  split helpers); everything else uses the public API.
+- Fixtures are resolved through `repoPath(t, ...)` (`tests/testpaths_test.go`),
+  never through the working directory — several tests `t.Chdir` away.
+- `tests/frigolite_harness_test.go` is the SQLite compatibility harness. It
+  reads JSON families from `testdata/*.json` (1,168 families, converted from
+  SQLite TCL tests); each family holds named cases with SQL steps and expected
+  results.
+- Reproduce one family:
+  `FRIGOLITE_TEST=<family substring> go test ./tests/ -run '^TestSQLiteSuite$' -v`
+- The corpus is **opt-in and judged on its leaf delta** against
+  `tools/harness_baseline_leaves.txt` (`tools/check_harness_leaves.sh`), never
+  on a raw pass/fail count. Key families run in the PR gate
+  (`tools/run_harness_smoke.sh`); the full corpus runs sharded
+  (`tools/run_json_shards.sh`) on main/nightly.
+- Slow/unsupported tests are listed in `slowTestFiles`/`unsupportedTestFiles`
+  maps in the harness.
 
 ### Generating Tests via tcl2go (TCL Transpiler)
 ```bash
