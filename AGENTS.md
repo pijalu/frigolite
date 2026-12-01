@@ -202,7 +202,7 @@ TCL-transpiler fidelity work has a poor time-to-value ratio. From now on:
    any fixture UDFs such as swarmvtab's `missing=`/`openclose=`) **passes**
    against the engine, the TCL testgen package is **superseded**: list it in
    `unsupportedTestFiles`/`skipTestFiles` with a pointer to the native test
-   (`frigolite_<name>_test.go`) and move on. Do NOT keep iterating on tcl2go
+   (`tests/frigolite_<name>_test.go`) and move on. Do NOT keep iterating on tcl2go
    for that package.
 2. The native port must cover the same *engine-visible contract* (error
    texts, row sets, module semantics) — validated against the `sqlite3`
@@ -223,7 +223,7 @@ TCL-transpiler fidelity work has a poor time-to-value ratio. From now on:
 
 ## SOLID / MUST Test
 
-A `frigolite_solid_test.go` enforces architecture rules automatically in CI:
+`tests/frigolite_solid_test.go` enforces architecture rules automatically in CI:
 
 | Principle | Test | What it checks |
 |-----------|------|----------------|
@@ -240,7 +240,7 @@ go test -run TestSOLID_ ./...
 
 ### Adding a new internal package
 
-1. Assign a layer number in `internalLayers` map in `frigolite_solid_test.go`
+1. Assign a layer number in `internalLayers` map in `tests/frigolite_solid_test.go`
 2. Ensure it only imports from its own layer or lower
 3. Run `go test -run TestSOLID_ImportBoundaries` to verify
 4. Update `AGENTS.md` architecture diagram if needed

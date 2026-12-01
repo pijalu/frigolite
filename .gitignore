@@ -9,6 +9,9 @@ cmd/frigolite/frigolite
 # Binary for tools/status (built by `go build` in tools/status)
 tools/status/status
 
+# Stray binary of the same tool built from the repo root
+/status
+
 # Test artifacts
 *.db
 *.db-journal
@@ -55,6 +58,7 @@ test.db*
 # Junk artifacts from test runs (SQL-generated file names)
 cannot-read
 file:*
+/testdir
 
 # Local build artifacts
 /tools/go-lemon/go-lemon
