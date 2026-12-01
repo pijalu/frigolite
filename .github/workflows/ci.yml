@@ -14,8 +14,12 @@ on:
   workflow_dispatch:
 
 concurrency:
+  # Cancel superseded runs: a full matrix is expensive and only the newest
+  # commit's result matters. With `cancel-in-progress: false` a run that stays
+  # queued for runners keeps the group and every newer run sits `pending` with
+  # no jobs at all (observed: a stale run blocked main for 25+ min).
   group: ci-long-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   native-race:
