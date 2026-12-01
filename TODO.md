@@ -1,7 +1,34 @@
 # TODO — the live restart index
 
-> Current mid-unit detail: **residue slice 1 COMPLETE — fts3b VACUUM reload**
-> The reviewed-fix backlog is closed (WP1–WP9). This session removed the two
+> Current mid-unit detail: **residue slices 1–4 COMPLETE — the backlog is empty**
+> Slice 1 (fts3b VACUUM reload) landed in `97c04d53f`; slices 2–4 in this
+> session, one commit each:
+> - `240d663e7` **affinity2-600/601** — an index-seek bound now keeps its own
+>   storage class when C's `sqlite3ExprNeedsNoAffinityChange` says the key's
+>   affinity cannot change it (wherecode.c `codeAllEqualityTerms` /
+>   `updateRangeAffinityStr`); the real failing assertion was 601
+>   (`SELECT 1 FROM t0 WHERE 3175546974276630385 < c0` over `REAL UNIQUE`),
+>   which the REAL-affinity rounding collapsed onto the stored key.
+> - `45af354e2` **rtree1-1100** — the join-side vtab materialization collected
+>   its `colUsed` list against the statement's FIRST FROM term, so the inner
+>   rtree instance was reduced to the outer alias's columns and every other
+>   column read NULL (`bar b1, bar b2 WHERE b1.minX <= b2.maxX` → 0 rows).
+>   Now per FROM term (`vtabScanOptionsFor`, `select_vtab_scan_options.go`).
+> - `33af81062` **dbpage-250** — `sqlite_dbpage`'s write path ignored the row's
+>   HIDDEN schema (always main), so zeroing an ATTACHed db's page never
+>   happened; it also exposed a lazily-allocated TEMP page 1 that made the
+>   unqualified write fail `resetdb-710`. Writes now resolve the schema
+>   (dbpage.c `dbpageUpdate`) and an empty database contributes no rows.
+> Verification for all four slices: `go test ./...` exit 0; `TestSOLID_` exit 0;
+> 24-shard JSON gate `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26`;
+> each unit's pure-Go pin proven FAILING at the pre-fix tree.
+> Record: **[portplan/PLAN_2026-12-01_RESIDUE_UNITS.md](portplan/PLAN_2026-12-01_RESIDUE_UNITS.md)**;
+> current handoff:
+> **[portplan/HANDOFF_2026-12-01_RESIDUE_UNITS.md](portplan/HANDOFF_2026-12-01_RESIDUE_UNITS.md)**
+> (per-unit root cause, oracle evidence, the diagnosis paths that worked, and
+> the remaining GONE/known-fail bookkeeping).
+> Previous mid-unit detail: **residue slice 1 COMPLETE — fts3b VACUUM reload**
+> The reviewed-fix backlog is closed (WP1–WP9). That session removed the two
 > quadratic shapes that kept `testgen/fts3b` from finishing in a tool window:
 > (1) the logical backup/VACUUM rebuild reloaded the whole FTS `%_content`
 > shadow after EVERY copied shadow row (`execAfterWrite` → `ReloadFTSIndex`);
@@ -15,15 +42,16 @@
 > timeout); all `fts3*`/`fts4*`/`e_fts3` testgen packages green.
 > Verification: `go test ./...` exit 0; `TestSOLID_` exit 0; 24-shard JSON gate
 > `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26`.
-> Remaining residue (next slices): `affinity2-600` (function result affinity in
-> comparison probing), `rtree1-1100`, `dbpage` (expects "database disk image is
-> malformed") — all reproduced at base `260463990`.
+> Remaining residue: **none** — `affinity2-600`, `rtree1-1100` and `dbpage`
+> are fixed with oracle evidence (previous list: all reproduced at base
+> `260463990`).
+> Previous reviewed-fix plan:
 > **[portplan/PLAN_2026-11-30_REVIEWED_FIXES.md](portplan/PLAN_2026-11-30_REVIEWED_FIXES.md)**
 > (reviewed P0/P1/P2 fix order, per-unit plans and verification);
-> current handoff:
+> current (pre-slice-2) handoff, kept for the FTS detail:
 > **[portplan/HANDOFF_2026-11-30_FTS_VACUUM_RELOAD.md](portplan/HANDOFF_2026-11-30_FTS_VACUUM_RELOAD.md)**
 > (residue slice 1: the two quadratic FTS reload sites, the measured before/
-> after, the pre-fix pin proof, and the remaining residue list);
+> after, the pre-fix pin proof);
 > previous handoff:
 > **[portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md](portplan/HANDOFF_2026-11-30_REVIEWED_FIXES.md)**
 > (§Final state: per-unit commits, gate numbers, the four semantic rules
