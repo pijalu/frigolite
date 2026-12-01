@@ -48,6 +48,11 @@ jobs:
     - name: go vet
       run: go vet ./...
 
+    # `//go:build race` test files are invisible to every other step here, so a
+    # broken one would only surface in CI/CD Long. Compiling them costs seconds.
+    - name: go vet (race tag)
+      run: go vet -tags race ./tests
+
     - name: staticcheck
       run: staticcheck ./...
 

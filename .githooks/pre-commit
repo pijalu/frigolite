@@ -21,6 +21,11 @@ echo "=== Pre-commit checks ==="
 echo "--- Build ---"
 go build ./...
 
+# `//go:build race` files are not compiled by build/vet/plain test runs; without
+# this they can land broken and only fail the push-only race matrix.
+echo "--- Vet (race tag) ---"
+go vet -tags race ./tests
+
 echo "--- SOLID tests ---"
 go test -timeout 30s -run "^TestSOLID_" ./tests
 
