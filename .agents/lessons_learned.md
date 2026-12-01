@@ -3742,3 +3742,18 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   simulation that guesses the layout here verified nothing. Rebuild the test
   tree with `cp artifacts/x/coverdata/* dest/` (trailing `/*`), not
   `cp -R .../coverdata dest/`.
+- **A soft heap limit cannot bound live data — measure MemAvailable, not
+  confidence.** SDK `Race JSON Harness (shard 19)` kept dying with exit 143
+  ("runner has received a shutdown signal"). The runner's own
+  `/proc/meminfo` sampling showed MemAvailable falling 14.8 GiB → 134 MiB, so
+  it was memory exhaustion, and FRIGOLITE_MEM_LIMIT 1500 *and* 400 both hit the
+  wall because `debug.SetMemoryLimit` bounds garbage, not the `multiplex`
+  family's live per-connection state (race shadow multiplies live memory ~8x).
+  Locally the same family peaked at 9.7 GB, but macOS RSS is not a usable proxy
+  (freed pages stay resident) — get Linux numbers from a dispatch-only
+  diagnostic workflow that prints MemAvailable while the shard runs.
+- **When a tier cannot run a family, skip it explicitly and say why.**
+  `FRIGOLITE_SKIP_FAMILIES` (comma-separated, logged at suite start) scopes
+  `multiplex` out of the `-race` shards only; the non-race coverage shards still
+  run it, so the corpus contract stays gated. Silent narrowing is the failure
+  mode to avoid — after the skip, shard 19's minimum MemAvailable is 13.6 GiB.
