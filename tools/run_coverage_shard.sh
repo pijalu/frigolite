@@ -23,7 +23,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/frigolite-cov-shard.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 echo "== build sharded root coverage binary =="
-go test -c -covermode=set -cover -o "$work/frigolite.test" .
+go test -c -covermode=set -cover -o "$work/frigolite.test" ./tests
 
 echo "== run coverage shard $index of $total =="
 set +e

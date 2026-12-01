@@ -22,6 +22,6 @@ echo "--- Build ---"
 go build ./...
 
 echo "--- SOLID tests ---"
-go test -timeout 30s -run "^TestSOLID_" .
+go test -timeout 30s -run "^TestSOLID_" ./tests
 
 echo "=== All checks passed ==="

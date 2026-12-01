@@ -42,7 +42,7 @@ release: quality test cross-build
 # Run all tests
 test:
 	go test -timeout 60s -count=1 -run "^Test[^C]" ./...
-	go test -timeout 60s -count=1 -run "^TestSQLite" .
+	go test -timeout 60s -count=1 -run "^TestSQLite" ./tests
 	# Generated tests are opt-in via the testgen build tag
 	go test -timeout 60s -count=1 -tags testgen ./testgen/...
 
@@ -53,7 +53,7 @@ test-race:
 # Verbose test with coverage (only packages with test files)
 test-cover:
 	go test -timeout 60s -count=1 -coverprofile=coverage.out \
-	  . ./frigodb/ ./internal/storage/ ./internal/util/
+	  ./tests ./frigodb/ ./internal/storage/ ./internal/util/
 	go tool cover -func=coverage.out
 
 # go vet: report likely mistakes
