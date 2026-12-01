@@ -3731,5 +3731,14 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   the whole point of auto-retry, but upload-artifact v4 rejects a duplicate
   name inside one run, so a retried shard would fail forever at upload. Put the
   attempt in the name and make the consumer dedupe by shard index (highest
-  attempt wins) instead of asserting a raw directory count — verified with 49
-  artifacts collapsing to 48 and 47 still failing.
+  attempt wins) instead of asserting a raw directory count. Verified on three
+  trees built from real shard data: local (48), CI + retried shard (49 → 48),
+  and a missing shard (47 → still fails).
+- **`upload-artifact` with a glob upload path flattens the files.** Uploading
+  `artifacts/coverage-shard-N/coverdata/*` stores covmeta/covcounters at the
+  *artifact root*, so download-artifact v4 leaves them directly inside
+  `coverage-coverdata-<shard>-<run>-<attempt>/` with no `coverdata/` level.
+  Any consumer that assumes a nested directory reads the tree wrong — a
+  simulation that guesses the layout here verified nothing. Rebuild the test
+  tree with `cp artifacts/x/coverdata/* dest/` (trailing `/*`), not
+  `cp -R .../coverdata dest/`.

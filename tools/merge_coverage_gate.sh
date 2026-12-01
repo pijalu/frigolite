@@ -16,22 +16,45 @@ trap 'rm -rf "$work"' EXIT
 cover_shards=()
 cover_dirs=()
 cover_attempts=()
+
+# Identify the shard a coverdata file belongs to, from the path itself.
+#
+# CI downloads each artifact into its own directory named after it
+# (`coverage-coverdata-<shard>-<run_id>-<attempt>`), and because the upload
+# path is a glob over `<...>/coverdata/*` the files land directly in that
+# directory. Local runs instead produce `artifacts/coverage-shard-<n>/coverdata`.
+# Walking the path components backwards keeps both layouts working without
+# encoding either one in the caller. On success prints "<shard> <attempt>".
+shard_of_path() {
+  local file=$1 label shard attempt i
+  local -a parts=()
+  IFS=/ read -r -a parts <<<"$file"
+  i=$((${#parts[@]} - 1))
+  while ((i >= 0)); do
+    label=${parts[$i]}
+    shard=$(printf '%s' "$label" | sed -n 's/^coverage-coverdata-\([0-9]\{1,\}\)-.*/\1/p')
+    if [ -n "$shard" ]; then
+      attempt=$(printf '%s' "$label" | sed -n 's/^coverage-coverdata-[0-9]\{1,\}-[0-9]\{1,\}-\([0-9]\{1,\}\)$/\1/p')
+      printf '%s %s\n' "$shard" "${attempt:-1}"
+      return 0
+    fi
+    shard=$(printf '%s' "$label" | sed -n 's/^coverage-shard-\([0-9]\{1,\}\)$/\1/p')
+    if [ -n "$shard" ]; then
+      printf '%s %s\n' "$shard" 1
+      return 0
+    fi
+    i=$((i - 1))
+  done
+  return 1
+}
+
 while IFS= read -r -d '' file; do
   dir="$(dirname "$file")"
-  # The artifact name is `coverage-coverdata-<shard>-<run_id>-<attempt>`, and
-  # `rerun-failed-jobs` re-uploads a shard under a higher attempt. Keep the
-  # highest attempt per shard so a retried shard does not inflate the count.
-  label="$(basename "$(dirname "$dir")")"
-  shard="$(printf '%s' "$label" | sed -n 's/^coverage-coverdata-\([0-9]\{1,\}\)-.*/\1/p')"
-  attempt="$(printf '%s' "$label" | sed -n 's/^coverage-coverdata-[0-9]\{1,\}-.*-\([0-9]\{1,\}\)$/\1/p')"
-  if [ -z "$shard" ]; then
-    # Local layout (artifacts/coverage-shard-<n>/coverdata) and any other
-    # single-run layout: the directory pair is already unique.
-    shard="$(printf '%s' "$label" | sed -n 's/^coverage-shard-\([0-9]\{1,\}\)$/\1/p')"
-    attempt=1
-  fi
-  [ -n "$shard" ] || continue
-  [ -n "$attempt" ] || attempt=1
+  # `rerun-failed-jobs` re-uploads a shard under a higher attempt, so several
+  # directories can describe the same shard. Keep the highest attempt.
+  parsed=$(shard_of_path "$file") || continue
+  shard=${parsed%% *}
+  attempt=${parsed##* }
   slot=-1
   i=0
   while ((i < ${#cover_dirs[@]})); do
