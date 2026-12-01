@@ -3684,3 +3684,32 @@ Details: `portplan/HANDOFF_2026-11-25_DERIVED_COLLATION.md`.
   temp pager and fail the page-size check (resetdb-710: 512-byte page 1 vs a
   1024-byte temp pager). The dbpage source now applies the same empty rule the
   page_count pragma does (internal/exec/vtab_dbpage.go).
+- **Go forbids white-box tests outside the package directory.** Moving the
+  465-file root suite into `tests/` required converting 357 `package frigolite`
+  files to `package tests`. Measure the real cost before deciding: compiling the
+  converted package lists the exact unexported surface (here: 5 fields —
+  `engine`, `pager`, `closedFlag`, `lastErr`, `sql` — and 6 functions). Read-only
+  accessors in one non-test file (`testsupport.go`) close the gap; writes to
+  unexported fields would NOT be closable this way, so check for assignments
+  first (`\.engine =` style greps) before committing to the move.
+- **Merge two test packages that previously coexisted and helper names collide.**
+  The same helper name may be declared once per package, which is legal only
+  while they stay separate. Scope renames by the file's ORIGINAL package
+  (`git show HEAD:./name`) — a repo-wide rename would rename both definitions
+  and keep the collision.
+- **Moving tests changes the meaning of every relative fixture path.** Tests run
+  with cwd = their package dir, so `testdata/...` and `runtime.Caller(0)`-anchored
+  paths must add one `..`. Prefer one `repoPath(t, ...)` helper (runtime.Caller →
+  parent with go.mod) over per-file relative strings; several suites `t.Chdir`
+  into temp dirs, which makes cwd-relative resolution silently wrong.
+- **CI cost is dominated by the matrix, not the checks.** Measure per-job
+  durations (`gh run view <id> --json jobs`) before restructuring: here one
+  native race job was 43.7m and 96 matrix shards took the wall clock to ~45m,
+  while every static/native/compat gate together took 4.5m. Split by cost: key
+  elements on PRs, full matrix on main/nightly — and keep the same acceptance
+  rule in both tiers (the corpus leaf delta), so the cheap tier cannot mask a
+  regression class it still covers.
+- **Before deleting "stray" root files, grep the corpus.** `test.zip`, `t493`,
+  `no-such-file` and `file2.txt` look like junk but are fixtures referenced by
+  `testdata/*.json`; deleting them breaks the harness. Only unreferenced
+  artifacts (compiled binaries, `PK`, throwaway scripts) are safe.
