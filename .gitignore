@@ -21,6 +21,9 @@ coverage.out
 *.test
 *.out
 
+# CI shard artifacts (built on the runner, never committed)
+/artifacts/
+
 # Deterministic oracle fixtures required by self-contained tests.
 !testdata/backupconformance/*.db
 !testdata/walconformance/*.db
