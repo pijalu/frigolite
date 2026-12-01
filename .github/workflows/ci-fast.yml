@@ -1,7 +1,14 @@
 name: CI/CD Fast
 
-# Quick gate: static analysis, strict native pins and SQLite compatibility.
-# This run finishes in minutes and never waits on the sharded long suite.
+# Pull-request / push gate: the key elements only, sized to finish in minutes.
+#
+#   lint          build, vet, staticcheck, complexity ratchet
+#   fast-tests    SOLID architecture rules + cross-engine/coercion pins
+#   compat-test   the SQLite (oracle) compatibility test
+#   harness-smoke curated key corpus families (tools/harness_smoke_families.txt)
+#
+# The complete corpus (48-way race shards), the full coverage matrix and the
+# native race shards are the push/nightly gate in `ci.yml` (CI/CD Long).
 on:
   push:
     branches: [main, master]
@@ -10,11 +17,15 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+concurrency:
+  group: ci-fast-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: Lint and Build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -46,7 +57,7 @@ jobs:
   fast-tests:
     name: Fast Native Pins
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -58,17 +69,17 @@ jobs:
         cache: true
 
     - name: SOLID architecture checks
-      run: go test -timeout 10m -run '^TestSOLID_' ./...
+      run: go test -timeout 10m -run '^TestSOLID_' ./tests
 
     - name: Cross-engine and coercion pins
       run: |
         go test -count=1 -run \
-          '^(TestCrossEngineFileMatrix|TestS66SQLiteFileCompatibility|TestCoreFuncBlobCoercion|TestCoreFuncTextPrefix|TestSumBlobCoercion)$' .
+          '^(TestCrossEngineFileMatrix|TestS66SQLiteFileCompatibility|TestCoreFuncBlobCoercion|TestCoreFuncTextPrefix|TestSumBlobCoercion)$' ./tests
 
   compat-test:
     name: SQLite Compatibility
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     needs: [lint, fast-tests]
     steps:
     - name: Checkout code
@@ -84,12 +95,33 @@ jobs:
       run: sudo apt-get update && sudo apt-get install -y sqlite3
 
     - name: Run compatibility tests
-      run: go test -v -timeout 60s -run "^TestCompat" ./...
+      run: go test -v -timeout 10m -run "^TestCompat" ./tests
+
+  harness-smoke:
+    name: Key Harness Families
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    needs: [lint]
+    env:
+      FRIGOLITE_MEM_LIMIT: '1500'
+      FRIGOLITE_SMOKE_TIMEOUT: 8m
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.24'
+        cache: true
+
+    - name: Run key corpus families
+      run: tools/run_harness_smoke.sh
 
   ci-fast-gates:
     name: Fast Gates Complete
     runs-on: ubuntu-24.04
-    needs: [lint, fast-tests, compat-test]
+    needs: [lint, fast-tests, compat-test, harness-smoke]
     steps:
     - name: Record fast gate completion
       run: echo "All fast CI gates passed"

@@ -1,0 +1,30 @@
+# Key harness families for the pull-request smoke gate.
+#
+# The complete SQLite corpus is the push/nightly gate (48 shards, see
+# tools/run_json_shards.sh). The PR gate runs one family per line here so a
+# regression in the core DDL/DML/query/expression/index/transaction paths
+# still fails fast, without paying for the whole corpus on every push.
+#
+# Names are family base names matched with FRIGOLITE_TEST (substring match on
+# the testdata/<family>.json basename).
+insert
+update
+delete_db
+select1
+where
+orderby1
+distinct
+join
+subquery
+index
+view
+trigger1
+alter
+pragma
+between
+cast
+collate1
+fkey1
+vacuum-into
+wal
+fts3aa

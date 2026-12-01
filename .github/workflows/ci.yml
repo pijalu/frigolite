@@ -1,15 +1,21 @@
 name: CI/CD Long
 
-# Split long suite: every heavy check lives in its own short job (48-way
-# harness and coverage matrices). Quick static/native/compat gates run in the
-# separate `ci-fast.yml` workflow so they finish in minutes.
+# Full gate: the complete corpus, the coverage matrix and the native race
+# shards. It is deliberately NOT a pull-request workflow — PRs run the key
+# elements in `ci-fast.yml` (~5-8 min). This one runs on main, nightly and tag
+# pushes, where a 40-60 min matrix is affordable.
 on:
   push:
     branches: [main, master]
     tags: ['v*']
-  pull_request:
-    branches: [main, master]
+  schedule:
+    # Nightly, 03:17 UTC (off the top of the hour to avoid the scheduling peak).
+    - cron: '17 3 * * *'
   workflow_dispatch:
+
+concurrency:
+  group: ci-long-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   native-race:
@@ -62,7 +68,7 @@ jobs:
         FRIGOLITE_MEM_LIMIT: '1500'
       run: |
         mkdir -p "$RUNNER_TEMP/frigolite-race" "artifacts/harness-race-${{ matrix.shard }}"
-        go test -c -race -o "$RUNNER_TEMP/frigolite-race/frigolite.test" .
+        go test -c -race -o "$RUNNER_TEMP/frigolite-race/frigolite.test" ./tests
         set +e
         bash tools/run_json_shards.sh "$RUNNER_TEMP/frigolite-race/frigolite.test" 1 \
           2>&1 | tee "$RUNNER_TEMP/frigolite-race/harness.log"
@@ -147,8 +153,13 @@ jobs:
     - name: Merge coverdata and check ratchet
       run: tools/merge_coverage_gate.sh "$RUNNER_TEMP/coverdata"
 
+  # The fast gate is a separate workflow; on a push/tag the long gate still
+  # requires it for the same commit. The nightly schedule has no matching fast
+  # run (it is dispatched by the cron, not by the commit), so this job is
+  # skipped there and `ci-gates` tolerates the skip.
   fast-gates-check:
     name: Fast Gates Succeeded For This Commit
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -181,10 +192,33 @@ jobs:
   ci-gates:
     name: CI Gates Complete
     runs-on: ubuntu-22.04
+    if: always() && !cancelled()
     needs: [native-race, harness-race, coverage-merge, build-cli, fast-gates-check]
     steps:
-    - name: Record gate completion
-      run: echo "All CI gates passed"
+    - name: Check gate results
+      env:
+        NATIVE: ${{ needs.native-race.result }}
+        HARNESS: ${{ needs.harness-race.result }}
+        COVERAGE: ${{ needs.coverage-merge.result }}
+        BUILD: ${{ needs.build-cli.result }}
+        FAST: ${{ needs.fast-gates-check.result }}
+      run: |
+        # `fast-gates-check` is skipped on the nightly schedule; every other
+        # dependency must have succeeded.
+        status=0
+        for gate in NATIVE HARNESS COVERAGE BUILD; do
+          value=$(eval "printf '%s' \"\$$gate\"")
+          if [ "$value" != "success" ]; then
+            echo "FAIL: ${gate,,}=$value" >&2
+            status=1
+          fi
+        done
+        if [ "$FAST" != "success" ] && [ "$FAST" != "skipped" ]; then
+          echo "FAIL: fast-gates-check=$FAST" >&2
+          status=1
+        fi
+        [ "$status" -eq 0 ] || exit 1
+        echo "All CI gates passed"
 
   profile-full-suite:
     name: Profile Full Go Test Suite
