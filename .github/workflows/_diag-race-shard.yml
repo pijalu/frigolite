@@ -11,9 +11,13 @@ on:
         description: Harness-race shard index
         required: false
         default: '19'
+      mem_limit:
+        description: FRIGOLITE_MEM_LIMIT in MiB
+        required: false
+        default: '1500'
 
 concurrency:
-  group: diag-race-shard
+  group: diag-race-shard-${{ inputs.shard }}-${{ inputs.mem_limit }}
   cancel-in-progress: true
 
 jobs:
@@ -48,7 +52,7 @@ jobs:
         FRIGOLITE_SHARD_TOTAL: '48'
         FRIGOLITE_SHARD_TIMEOUT: 120m
         FRIGOLITE_SHARD_PARALLEL: '1'
-        FRIGOLITE_MEM_LIMIT: '1500'
+        FRIGOLITE_MEM_LIMIT: ${{ inputs.mem_limit }}
       run: |
         set +e
         bash tools/run_json_shards.sh "$RUNNER_TEMP/frigolite-race/frigolite.test" 1 \
@@ -77,7 +81,7 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: diag-race-${{ inputs.shard }}-${{ github.run_id }}
+        name: diag-race-${{ inputs.shard }}-${{ inputs.mem_limit }}-${{ github.run_id }}
         path: |
           ${{ runner.temp }}/runner.log
         if-no-files-found: warn
