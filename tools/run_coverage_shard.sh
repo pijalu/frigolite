@@ -32,6 +32,7 @@ go test -c -covermode=set -cover -coverpkg=github.com/pijalu/frigolite \
 echo "== run coverage shard $index of $total =="
 set +e
 FRIGOLITE_COVERDATA=1 \
+  FRIGOLITE_SHARD_QUIET=1 \
   FRIGOLITE_SHARD_OFFSET="$index" FRIGOLITE_SHARD_TOTAL="$total" \
   FRIGOLITE_SHARD_TIMEOUT="${FRIGOLITE_SHARD_TIMEOUT:-30m}" \
   bash tools/run_json_shards.sh "$work/frigolite.test" 1 2>&1 | tee "$work/runner.log"

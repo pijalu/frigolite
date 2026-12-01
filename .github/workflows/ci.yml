@@ -65,6 +65,15 @@ jobs:
       # revisiting: the per-connection cache is not bounded like SQLite's
       # cache_size.
       FRIGOLITE_SKIP_FAMILIES: 'multiplex'
+      # `-test.v` makes the `round1` family (100k cases) emit ~100k PASS lines
+      # into the job log. The runner streams that log, and the kill we saw was
+      # "the hosted runner lost communication with the server" — the same job
+      # passes locally in ~60s, so the job is not doing more work, it is
+      # flooding its own log. Quiet mode drops PASS chatter but go test still
+      # prints `--- FAIL:` leaf lines, which is exactly what
+      # tools/check_harness_leaves.sh consumes (verified: 100k+ lines -> 552,
+      # 37 FAIL lines retained, NEW=0, checker exit 0).
+      FRIGOLITE_SHARD_QUIET: '1'
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
