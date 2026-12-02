@@ -571,8 +571,24 @@ cheap tier cannot mask a class it covers.
 - `FRIGOLITE_SKIP_FAMILIES=multiplex` on the `-race` shards only (minimum
   MemAvailable 13.6 GiB); the non-race coverage shards still run it. Silent
   narrowing is the failure mode — the skip is logged at suite start.
+- **A skip that filters a family out of the shard *plan* silently stops
+  working on shard 0.** `familyShards[base] != shardIndex` reads the map's zero
+  value for an absent key, and the zero value *is* shard 0, so every filtered
+  family (skip/slow/unsupported) still ran there. `FRIGOLITE_SKIP_FAMILIES=multiplex`
+  therefore had no effect on the one shard it was meant to protect, and the race
+  tier OOM-killed at 15 GB. Guard with a presence check
+  (`shardSelectsFamily`, unit-tested); the invariant is "absent from the plan
+  means do not run", never "absent means shard 0".
+- **Method to attribute a shard's memory to a family** (worth reusing): build
+  the race binary once, run the shard in-process with `GODEBUG=gctrace=1` and
+  `-test.v`, then attribute each `gc N ... X->Y->Z MB` line to the last
+  `=== RUN TestSQLiteSuite/<family>` seen; `Z` is the live heap. Peak here was
+  8.9 GB inside `multiplex` (0.2 GB after the fix). `-test.memprofile` written at
+  process end is only useful when the retention is still reachable then; a
+  per-family peak needs the gctrace correlation (or `pprof` at the peak).
 - Root cause to revisit: the per-connection page cache is not bounded like
-  SQLite's `cache_size`, which is why the footprint is live rather than garbage.
+  SQLite's `cache_size` (`Pager.pageDir` grows without eviction), which is why
+  the footprint is live rather than garbage — `multiplex` alone reaches ~9 GB.
 - The runner's heartbeat cleanup must use a short `sleep` (5s) with a
   non-blocking kill; a `sleep 300` sub-child was a 300s gate tax.
 

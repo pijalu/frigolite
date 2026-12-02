@@ -3282,6 +3282,17 @@ func harnessShardAssignments(families []harnessShardFamily, shardCount int) map[
 	return assignments
 }
 
+// shardSelectsFamily reports whether a shard must run the named family. A
+// family that was filtered out of the assignment map (slow, unsupported, or an
+// FRIGOLITE_SKIP_FAMILIES entry) must NOT run: reading the map without the
+// presence check yields the zero value 0, which made every skipped family run
+// in shard 0 — that is how the multiplex family, whose page cache grows past
+// 8 GB, reached the race tier that skips it and OOM-killed the runner.
+func shardSelectsFamily(assignments map[string]int, base string, shardIndex int) bool {
+	shard, assigned := assignments[base]
+	return assigned && shard == shardIndex
+}
+
 // harnessShardCost prioritizes complete observed family runtimes. Missing or
 // incomplete durations use deterministic fixture-byte/case-count fallback.
 func harnessShardCost(family harnessShardFamily) int64 {
@@ -3318,6 +3329,30 @@ func TestHarnessShardConfig(t *testing.T) {
 	t.Setenv("FRIGOLITE_SHARD_COUNT", "")
 	if _, _, err := harnessShardConfig(); err == nil {
 		t.Fatal("expected error when only one shard variable is set")
+	}
+}
+
+func TestHarnessShardSelectsFamily(t *testing.T) {
+	assignments := map[string]int{"assigned-to-0": 0, "assigned-to-1": 1}
+	cases := []struct {
+		name     string
+		shard    int
+		selected bool
+	}{
+		{"assigned-to-0", 0, true},
+		{"assigned-to-0", 1, false},
+		{"assigned-to-1", 1, true},
+		{"assigned-to-1", 0, false},
+		// A family filtered out of the plan (slow, unsupported, or an
+		// FRIGOLITE_SKIP_FAMILIES entry) is absent from the map. It must not
+		// run on shard 0 just because the missing entry reads as 0.
+		{"filtered-out", 0, false},
+		{"filtered-out", 1, false},
+	}
+	for _, tc := range cases {
+		if got := shardSelectsFamily(assignments, tc.name, tc.shard); got != tc.selected {
+			t.Errorf("shardSelectsFamily(%q, shard %d) = %v; want %v", tc.name, tc.shard, got, tc.selected)
+		}
 	}
 }
 
@@ -3482,7 +3517,7 @@ func TestSQLiteSuite(t *testing.T) {
 			t.Logf("Skipping unsupported test file %s: %s", base+".json", reason)
 			continue
 		}
-		if familyShards[base] != shardIndex {
+		if !shardSelectsFamily(familyShards, base, shardIndex) {
 			continue
 		}
 		t.Run(base, func(t *testing.T) {
