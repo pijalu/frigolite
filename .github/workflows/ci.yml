@@ -202,9 +202,18 @@ jobs:
         GH_REPO: ${{ github.repository }}
         SHA: ${{ github.sha }}
       run: |
-        for i in $(seq 1 60); do
-          result=$(gh api "repos/$GH_REPO/actions/workflows/ci-fast.yml/runs?head_sha=$SHA&per_page=1" \
-            --jq '.workflow_runs[0] | [(.status // ""), (.conclusion // "")] | @tsv' 2>/dev/null || true)
+        # Match the commit client-side: the workflow-scoped endpoint's
+        # `head_sha` query parameter silently returns total_count 0 for a run
+        # that exists (observed on 6c1a81858 — the unfiltered list had it as
+        # the newest run, `head_sha=...` returned nothing). The old form also
+        # swallowed every error with `|| true`, so the job polled 60 times,
+        # printed nothing, and was cancelled by its own 30-minute timeout
+        # instead of reporting a verdict.
+        for i in $(seq 1 40); do
+          result=$(gh api "repos/$GH_REPO/actions/workflows/ci-fast.yml/runs?per_page=20" 2>/dev/null \
+            | jq -r --arg sha "$SHA" \
+              '[.workflow_runs[] | select(.head_sha == $sha)] | .[0] // {} | [(.status // ""), (.conclusion // "")] | @tsv' \
+            2>/dev/null || true)
           read -r status conclusion <<< "$result"
           case "$status:$conclusion" in
             completed:success)
@@ -214,6 +223,11 @@ jobs:
               echo "FAIL: CI/CD Fast concluded $conclusion for $SHA" >&2
               exit 1 ;;
           esac
+          if [ -z "$status" ]; then
+            echo "poll $i: no CI/CD Fast run visible for $SHA yet"
+          else
+            echo "poll $i: CI/CD Fast is $status"
+          fi
           sleep 30
         done
         echo "FAIL: CI/CD Fast did not finish for $SHA" >&2
