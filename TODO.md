@@ -22,6 +22,19 @@
 > drain stopped short), both b-tree rebalance churn pins and the native divider
 > oracle; a page-1 pin and a `len(p.dirty) > 0` guard each removed some but not
 > all of the damage. A real bound needs the refcount + spill model.
+> **Shard plan cost model (2026-12-02, `harnessShardCost`)**: the fallback cost
+> for a family without a measured duration was `weight * time.Millisecond`
+> (milliseconds read as nanoseconds), ~2000x above any real measurement. Every
+> family with an observed duration therefore sorted to the END of the plan and
+> the round-robin piled the genuinely slowest ones (rtreeH 79 s, vacuummem 60 s,
+> trans2 52 s, trans 37 s) into the same tail shards: race shard 23 took
+> 21.6 min and shard 38 ran past 70 min while shards 0-11 held the biggest
+> fixtures and finished in minutes. The fallback now converts through
+> `harnessWeightCost` (500 ns per weight unit), so a measurement always wins;
+> shard 23 measures 6.1 min under `-race` with the corrected plan, and
+> `TestHarnessShardCostUnits` pins the relationship. `vacuummem` also gained its
+> measured 60 s (204 MB RSS) entry — its fixture is a handful of cases, so the
+> byte/case weight had sorted the corpus's heaviest family among the cheapest.
 > Verification: `go build/vet/staticcheck ./...` clean; `go test ./tests` 143 s
 > ok; `go test ./internal/...` ok; `TestSOLID_` exit 0; 48-shard JSON gate
 > `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26` (the 26 GONE leaves are

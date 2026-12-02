@@ -615,6 +615,23 @@ cheap tier cannot mask a class it covers.
   itself by the page number.
 - `FRIGOLITE_SKIP_FAMILIES` is no longer needed in the race tier (measured
   52 MB peak, race shard 0 at 2.96 GB RSS).
+- **A cost model must be dimensionally consistent before it can balance
+  anything.** `harnessShardCost` returned ns for measured families and
+  `weight * time.Millisecond` (ms read as ns) for the rest, so a 1 MB fixture
+  scored 1e12 — above rtreeH's measured 79 s (7.9e10). Every measured family
+  sorted to the END, and the round-robin piled the six slowest into the tail
+  shards: race shard 23 at 21.6 min, shard 38 past 70 min, while shards 0-11
+  held the biggest fixtures and finished in minutes. Fixing the unit
+  (`harnessWeightCost`, 500 ns/weight unit) took shard 23 to 6.1 min under
+  `-race`. Pin the relationship in a unit test, not just in prose.
+- **A shard that is 6x slower than its peers is a planning bug, not a slow
+  runner.** Before optimising code, print the plan: which families landed in
+  the shard and what the cost function thinks they cost.
+- **`git stash push` on a clean tree is a no-op** — it exits 0, saves nothing,
+  and a following `git stash pop` then applies some OLD unrelated stash into
+  the working tree (it conflicted on files this session never touched). Verify
+  with `git stash list` before popping; after committing, use a throwaway
+  `git worktree` to build an old revision instead of stashing.
 - The runner's heartbeat cleanup must use a short `sleep` (5s) with a
   non-blocking kill; a `sleep 300` sub-child was a 300s gate tax.
 
