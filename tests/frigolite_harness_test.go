@@ -3304,7 +3304,17 @@ func harnessShardCost(family harnessShardFamily) int64 {
 
 // harnessObservedDurations are complete family-level timings from the bounded
 // four-shard run; families on interrupted shard 2 deliberately remain unknown.
+//
+// vacuummem was added from a direct non-race measurement (60 s, 204 MB RSS):
+// its fixture is a handful of cases, so the byte/case weight sorted it among
+// the cheapest families and the round-robin parked it late in the plan, next
+// to the other low-weight entries. Under -race the single 100k-row index build
+// in vacuummem/1.0 then ran for over an hour inside one shard and became the
+// Long gate's critical path. Observed durations take precedence over weight
+// (harnessShardCost), so the heaviest family now opens the plan and lands on
+// its own shard.
 var harnessObservedDurations = map[string]time.Duration{
+	"vacuummem": 60000 * time.Millisecond,
 	"trans2": 51970 * time.Millisecond, "trans": 37050 * time.Millisecond,
 	"where": 23820 * time.Millisecond, "alterdropcol": 23570 * time.Millisecond,
 	"limit": 20090 * time.Millisecond, "rtreeH": 79180 * time.Millisecond,
