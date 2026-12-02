@@ -3293,13 +3293,29 @@ func shardSelectsFamily(assignments map[string]int, base string, shardIndex int)
 	return assigned && shard == shardIndex
 }
 
+// harnessWeightCost converts a fixture weight (fixture bytes + 128 per case)
+// into nanoseconds, so the weight fallback is dimensionally comparable with an
+// observed duration. The old fallback returned weight * time.Millisecond —
+// i.e. milliseconds interpreted as nanoseconds — which made every fallback
+// family sort ~2000x above every family with a measured duration. The real
+// heaviest families (rtreeH 79 s, vacuummem 60 s, trans2 52 s) therefore sank
+// to the END of the cost-sorted plan and the round-robin piled them into the
+// tail shards together: race shard 23 took 21.6 min and shard 38 ran past 70
+// min, while shards 0-11 were dominated by fixture size alone.
+//
+// 500 ns per weight unit is derived from the families that have both numbers:
+// round1 (39 MB of fixture, weight ~3.9e7) runs ~20 s, and vacuummem (~1e5,
+// it is a handful of cases) runs 60 s, so the byte/case model is only a rough
+// proxy — which is exactly why a measured duration must win outright.
+const harnessWeightCost = 500 * time.Nanosecond
+
 // harnessShardCost prioritizes complete observed family runtimes. Missing or
 // incomplete durations use deterministic fixture-byte/case-count fallback.
 func harnessShardCost(family harnessShardFamily) int64 {
 	if family.durationKnown {
 		return family.duration.Nanoseconds()
 	}
-	return int64(family.weight) * int64(time.Millisecond)
+	return int64(family.weight) * int64(harnessWeightCost)
 }
 
 // harnessObservedDurations are complete family-level timings from the bounded
@@ -3363,6 +3379,30 @@ func TestHarnessShardSelectsFamily(t *testing.T) {
 		if got := shardSelectsFamily(assignments, tc.name, tc.shard); got != tc.selected {
 			t.Errorf("shardSelectsFamily(%q, shard %d) = %v; want %v", tc.name, tc.shard, got, tc.selected)
 		}
+	}
+}
+
+// TestHarnessShardCostUnits pins the cost model's unit: an observed duration
+// must outrank a fallback weight of any realistic size, because the two are
+// compared directly by the cost sort. The fallback used to return
+// weight * time.Millisecond (milliseconds as nanoseconds), so a 1 MB fixture
+// scored 1e12 — above rtreeH's measured 79 s (7.9e10) — and every measured
+// family sank to the end of the plan, which is how the genuinely slowest
+// families ended up sharing the tail shards.
+func TestHarnessShardCostUnits(t *testing.T) {
+	slow := harnessShardFamily{name: "measured-slow", weight: 1, duration: 60 * time.Second, durationKnown: true}
+	big := harnessShardFamily{name: "big-fixture", weight: 1 << 20}
+	if harnessShardCost(slow) <= harnessShardCost(big) {
+		t.Fatalf("measured 60s cost %d must exceed a 1 MiB fallback cost %d",
+			harnessShardCost(slow), harnessShardCost(big))
+	}
+	// The conversion itself: weight 1e6 (a 1 MB fixture) is a sub-second family,
+	// not the ~17 minutes the old milliseconds-as-nanoseconds formula implied.
+	if got := harnessShardCost(big); got != 1<<20*int64(harnessWeightCost) {
+		t.Fatalf("fallback cost = %d, want weight*harnessWeightCost", got)
+	}
+	if got := time.Duration(harnessShardCost(big)); got > time.Second {
+		t.Fatalf("1 MiB fallback cost = %v, want under a second", got)
 	}
 }
 
