@@ -148,6 +148,18 @@
 > (`b32a5fc2d`) completed `success` on attempt 1: 48/48 race and 48/48
 > coverage shards green, 105 jobs green, only the two optional
 > dispatch/tag-only jobs skipped. No threshold, leaf or gate changed.
+>
+> **2026-12-02 — CI green again (`f14ab176d`)**: `CI/CD Fast` 6m52s,
+> `CI/CD Long` 43m14s (105 success, 2 skipped, 0 failures). The red job was
+> `Race JSON Harness (shard 0)`: `FRIGOLITE_SKIP_FAMILIES=multiplex` removed the
+> family from the shard *plan*, and `familyShards[base] != shardIndex` read the
+> map's zero value for the absent key — which is shard 0 — so the skipped family
+> ran on the one shard meant to exclude it. Its unbounded page cache took the
+> live heap to 8.9 GB and the 16 GiB runner OOM-killed the job (exit 143). The
+> predicate is now `shardSelectsFamily` (presence check, unit-tested); shard 0
+> under `-race` is 267 MB / 2m. Residual: `Pager.pageDir` still has no
+> `cache_size`-style LRU bound, so `multiplex` alone needs ~9 GB — the
+> engine-side bound is unstarted and is why the race tier keeps skipping it.
 
 ## Goal
 
