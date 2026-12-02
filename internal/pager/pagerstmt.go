@@ -381,11 +381,7 @@ func (p *Pager) RollbackStatement(j *StmtJournal) {
 	// Drop cache pages above the restored count: allocations the statement
 	// made (and any bookkeeping pages created after its begin) are undone by
 	// the page-count restore, mirroring Restore's eviction of unknown pages.
-	for i, pg := range p.pageDir {
-		if pg == nil {
-			continue
-		}
-		pgno := uint32(i + 1)
+	for pgno := range p.pages {
 		if pgno > j.numPages {
 			p.clearCachedPage(pgno)
 			delete(p.dirty, pgno)

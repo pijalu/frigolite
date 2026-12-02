@@ -586,9 +586,35 @@ cheap tier cannot mask a class it covers.
   8.9 GB inside `multiplex` (0.2 GB after the fix). `-test.memprofile` written at
   process end is only useful when the retention is still reachable then; a
   per-family peak needs the gctrace correlation (or `pprof` at the peak).
-- Root cause to revisit: the per-connection page cache is not bounded like
-  SQLite's `cache_size` (`Pager.pageDir` grows without eviction), which is why
-  the footprint is live rather than garbage — `multiplex` alone reaches ~9 GB.
+- **Footprint growth law beats eviction policy.** `Pager.pageDir` was a
+  pgno-indexed `[]*Page`, so its size tracked the LARGEST page number, not the
+  pages held. The multiplexor reports a virtual size from its chunk layout
+  (204 GB for a handful of real pages) → `numPages` 199,223,363 → the directory
+  claimed that many slots (7.36 GB flat in `pprof`, page data only 4.5 MB).
+  A `map[uint32]*Page` fixed it: 8,878 MB → 52 MB live, 22.9 s → 0.36 s for the
+  family. **When memory scales with an identifier's magnitude rather than the
+  item count, fix the container before touching any policy.**
+- **Diagnosis shortcut**: `pprof -inuse_space` flat in the *container* insert
+  (`setCachedPage`) with almost nothing under the *element* allocation
+  (`allocateExtendLocked`) means the slots, not the data, are the cost.
+- **Do not port `cache_size` recycling without refcounts.** pcache1 recycles
+  because pages are refcounted (`sqlite3PagerGet/Release`) and dirty pages are
+  spilled first. Here the b-tree mutates `*Page` in place (no release call) and
+  `clearDirtySetLocked` empties the dirty set while the modified images stay
+  resident, so "clean" ≠ "matches the file". A second-chance CLOCK recycler at
+  statement close, with page-1 pinned and `len(dirty) > 0` skipped, still broke
+  `TestP8IncrVacuum3OracleSequence` (freelist drain short by 185 pages), both
+  b-tree rebalance churn pins and `TestNativeBtreeDividerMatchesSQLite`. The
+  missing pieces are a refcount and a spill path — a design change, not a tweak.
+- **A "corrupt" verdict that differs from SQLite needs the oracle, not the
+  comment.** `allocateFreelistLocked` grew `numPages` to a popped freelist leaf
+  citing corruptF-1.6; the oracle (`sqlite3` 3.54) on that exact 4-page image
+  answers `database disk image is malformed` (btree.c:6682 rejects a leaf
+  `> mxPage`). Porting the check regressed 8 native tests, so the divergence
+  stays — but the growth is now harmless because the cache no longer sizes
+  itself by the page number.
+- `FRIGOLITE_SKIP_FAMILIES` is no longer needed in the race tier (measured
+  52 MB peak, race shard 0 at 2.96 GB RSS).
 - The runner's heartbeat cleanup must use a short `sleep` (5s) with a
   non-blocking kill; a `sleep 300` sub-child was a 300s gate tax.
 

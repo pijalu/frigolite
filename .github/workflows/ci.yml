@@ -23,9 +23,14 @@ concurrency:
 
 jobs:
   native-race:
-    name: Native Race Shards
+    name: Native Race Shard ${{ matrix.shard }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -36,8 +41,11 @@ jobs:
         go-version: '1.24'
         cache: true
 
-    - name: Native race tests (10 shards)
-      run: tools/run_native_race_shards.sh
+    # One pattern per job: running all ten in one job made this the Long
+    # gate's critical path (~28 min of serial work). The matrix makes the
+    # tier's wall time the slowest pattern instead of their sum.
+    - name: Native race tests (shard ${{ matrix.shard }})
+      run: tools/run_native_race_shards.sh --shard ${{ matrix.shard }}
 
   # One shard per job, 48-way partition: hosted runners SIGTERM long-running
   # jobs, so each job gets a smaller family set while the global leaf gate
@@ -54,17 +62,15 @@ jobs:
     env:
       FRIGOLITE_SHARD_OFFSET: ${{ matrix.shard }}
       FRIGOLITE_SHARD_TOTAL: '48'
-      # `multiplex` keeps every connection's engine state live, and the race
-      # detector's shadow memory multiplies that ~8x: measured on this runner
-      # image it drove MemAvailable from 14.8 GiB down to 134 MiB and the job
-      # was killed with exit 143 (runner shutdown) at ~3.5 min, twice, on the
-      # same shard. No heap limit bounds it — FRIGOLITE_MEM_LIMIT 1500 and 400
-      # both hit the wall — because the footprint is live data, not garbage.
-      # The family still runs in the non-race coverage shards, so the corpus
-      # contract stays gated; only the instrumentation differs. Root cause worth
-      # revisiting: the per-connection cache is not bounded like SQLite's
-      # cache_size.
-      FRIGOLITE_SKIP_FAMILIES: 'multiplex'
+      # `multiplex` used to be skipped here: its page cache was a pgno-indexed
+      # slice sized by the LARGEST page number, and the multiplexor's 204 GB
+      # virtual file made a handful of real pages claim 199M directory slots —
+      # 8.9 GB of live heap that the race detector's ~8x shadow memory turned
+      # into an OOM kill (exit 143) on this shard. The cache is now a hash table
+      # (internal/pager/pagercache.go), so the family's peak live heap is 52 MB
+      # and shard 0 finishes in ~70 s under -race. No family is skipped in the
+      # race tier any more.
+      #
       # `-test.v` makes the `round1` family (100k cases) emit ~100k PASS lines
       # into the job log. The runner streams that log, and the kill we saw was
       # "the hosted runner lost communication with the server" — the same job

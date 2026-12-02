@@ -121,7 +121,7 @@ func (p *Pager) attachWalLocked(w *walWriter) error {
 	if n := w.hdr.NPage; n > 0 {
 		p.numPages = n
 	}
-	p.pageDir = nil
+	p.dropPagesLocked()
 	p.header = nil
 	p.invalidateFreelistSetLocked()
 	if p.numPages > 0 {
@@ -145,7 +145,7 @@ func (p *Pager) applyExternalChangeLocked(vers [fileVersLen]byte, size int64) {
 	// stale pre-change image (filefmt-3.2's sql36231 DROP TABLE +
 	// header-word restore shrinks the file under the first connection).
 	// Clear the page cache too (pager.c pager_reset on external change).
-	p.pageDir = nil
+	p.dropPagesLocked()
 	p.header = nil
 	p.invalidateFreelistSetLocked()
 	if p.file != nil {

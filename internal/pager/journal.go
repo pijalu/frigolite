@@ -282,7 +282,7 @@ func playbackHotJournalLocked(p *Pager, pages []JournalPage, hdr JournalHeader, 
 	}
 	// pager_reset: the cache must not serve pre-playback images of pages the
 	// journal restored (or the mid-txn spill images of pages it truncated).
-	p.pageDir = nil
+	p.dropPagesLocked()
 	p.clearDirtySetLocked()
 	p.pendingFileTruncate = false
 	p.restoreMaxPageCountLocked(mxPg)
@@ -862,11 +862,7 @@ func (p *Pager) restoreJournalTruncationLocked(jpages []JournalPage) {
 			}
 		}
 	}
-	for i, pg := range p.pageDir {
-		if pg == nil {
-			continue
-		}
-		pgno := uint32(i + 1)
+	for pgno := range p.pages {
 		if pgno > p.journalDBOrigSize {
 			p.clearCachedPage(pgno)
 			delete(p.dirty, pgno)

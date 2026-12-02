@@ -145,11 +145,7 @@ func (p *Pager) journalTruncateTailLocked(n uint32) {
 // truncateCachePagesLocked evicts every cached page above the new page count
 // (the cache half of pager.c pager_truncate_image). Caller holds p.mu.
 func (p *Pager) truncateCachePagesLocked(n uint32) {
-	for i, pg := range p.pageDir {
-		if pg == nil {
-			continue
-		}
-		pgno := uint32(i + 1)
+	for pgno := range p.pages {
 		if pgno > n {
 			p.clearCachedPage(pgno)
 			delete(p.dirty, pgno)

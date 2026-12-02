@@ -1,5 +1,33 @@
 # TODO — the live restart index
 
+> **Page cache is a hash table (2026-12-02, `internal/pager/pagercache.go`)**: the
+> pager's open-page cache was a pgno-indexed `[]*Page`, so its footprint tracked
+> the LARGEST page number ever cached instead of the pages actually held. A
+> multiplexed database reports a virtual size derived from its chunk layout
+> (204 GB in the `multiplex-3.1.4` state), which made a handful of real pages
+> claim 199,223,363 directory slots: **8,878 MB** peak live heap, 22.9 s wall for
+> the family, and an OOM kill (exit 143) in the `-race` tier — the reason the
+> race workflow carried `FRIGOLITE_SKIP_FAMILIES: 'multiplex'`.
+> The cache is now `map[uint32]*Page`. Measured after the change: family peak
+> live heap **52 MB** (was 8,878 MB), family wall **0.36 s** (was 22.9 s), race
+> shard 0 **69 s / 2.96 GB RSS** (was a 15 GB OOM kill). The race tier no longer
+> skips any family, and `native-race` is a 10-way matrix (it ran all ten pattern
+> shards serially in one job — the Long gate's critical path at ~28 min).
+> **The `cache_size` bound is NOT implemented**, deliberately: pcache1 can
+> recycle because pages carry refcounts (`sqlite3PagerGet/Release`) and a dirty
+> page is spilled to the journal first. Here the b-tree mutates `*Page` in place
+> with no release call, and `clearDirtySetLocked` empties the dirty set while
+> leaving the modified images resident — so "clean" does not imply "matches the
+> file". Recycling anyway regressed `TestP8IncrVacuum3OracleSequence` (freelist
+> drain stopped short), both b-tree rebalance churn pins and the native divider
+> oracle; a page-1 pin and a `len(p.dirty) > 0` guard each removed some but not
+> all of the damage. A real bound needs the refcount + spill model.
+> Verification: `go build/vet/staticcheck ./...` clean; `go test ./tests` 143 s
+> ok; `go test ./internal/...` ok; `TestSOLID_` exit 0; 48-shard JSON gate
+> `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26` (the 26 GONE leaves are
+> a stale baseline — `conflict2` and friends pass on the pre-change tree too);
+> new pins `TestPagerCacheHugePageNumberStaysSmall` / `TestPagerCacheDropClearsEverything`.
+
 > **Repo layout + CI tiers (2026-12-01)**: the whole behavioural suite now lives
 > in `tests/` (package `tests`, 465 files) so the module root holds engine source
 > only; engine-internal pins use the read-only accessors in `testsupport.go`.

@@ -417,7 +417,7 @@ func (p *Pager) FileInfo() (os.FileInfo, bool) {
 func (p *Pager) InvalidateCache() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.pageDir = nil
+	p.dropPagesLocked()
 	if p.wal != nil {
 		// Refresh the shared wal-index header (recovering it when another
 		// connection left it unparsable) and rebuild the header/page-count
@@ -478,7 +478,7 @@ func (p *Pager) walIndexRefreshLocked() (bool, error) {
 		// pager.c pagerBeginReadTransaction (L3257-3261) drops the cache on
 		// a FAILED read-transaction open as well as a changed one — a
 		// failed snapshot open must not leave snapshot-era pages cached.
-		p.pageDir = nil
+		p.dropPagesLocked()
 		p.header = nil
 		p.invalidateCookieCacheLocked()
 		return false, err
@@ -499,7 +499,7 @@ func (p *Pager) walIndexRefreshLocked() (bool, error) {
 		// through the wal-index read path so ValidateHeader and the schema
 		// reload see the committed image (SQLite's shared lock re-reads
 		// page 1 after walIndexReadHdr reports a change).
-		p.pageDir = nil
+		p.dropPagesLocked()
 		p.header = nil
 		p.invalidateCookieCacheLocked()
 		if p.numPages > 0 {

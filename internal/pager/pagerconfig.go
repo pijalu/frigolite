@@ -104,7 +104,7 @@ func (p *Pager) ResetToEmpty(pageSize uint32) {
 		pageSize = DefaultPageSize
 	}
 	p.pageSize = pageSize
-	p.pageDir = nil
+	p.dropPagesLocked()
 	p.dirty = make(map[uint32]bool)
 	hdr := storage.DefaultHeader(pageSize).Encode()
 	hdr[20] = byte(p.reserved)
