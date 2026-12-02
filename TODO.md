@@ -35,6 +35,15 @@
 > `TestHarnessShardCostUnits` pins the relationship. `vacuummem` also gained its
 > measured 60 s (204 MB RSS) entry — its fixture is a handful of cases, so the
 > byte/case weight had sorted the corpus's heaviest family among the cheapest.
+> Result on CI (run 46967424269, all 99 jobs green): Long span **36.0 min**,
+> worst job **Race JSON Harness (shard 1) 31 min** (`vacuummem` + its shard
+> extras), then shard 0 21.8 min (`rtreeH`), Native Race Shard 2 16.9 min (the
+> native tier used to run all ten patterns serially: 27.9 min). Before the cost
+> fix the same tier had a 70-minute shard. The remaining critical path is
+> `vacuummem`'s own race cost — one case builds 100k rows plus three indexes,
+> 60 s non-race and ~25 min under `-race` on a CI runner (~30x, against ~16x
+> for rtreeH) — so further headroom needs index-build performance work, not a
+> planning change.
 > Verification: `go build/vet/staticcheck ./...` clean; `go test ./tests` 143 s
 > ok; `go test ./internal/...` ok; `TestSOLID_` exit 0; 48-shard JSON gate
 > `current=1002 baseline=1028 NEW=0 STOCHASTIC=0 GONE=26` (the 26 GONE leaves are
